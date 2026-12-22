@@ -1,0 +1,225 @@
+[
+  {
+    "version": "1.23.0",
+    "app": "0.8.73",
+    "titel": "Updates über Mainsail",
+    "items": [
+      "Das Plugin meldet zum Update Manager zusätzlich, ob Moonraker einen Eintrag für gültig hält; Print Tuner zeigt damit, ob Mainsail das Plugin aktualisieren kann",
+      "Hat der Server einen GitHub-Spiegel des Plugins, kommt bei der Installation und bei automatischen Updates die Versionsdatei release_info.json mit, die Moonraker für Updates aus GitHub braucht",
+      "moonraker.conf liest und ändert das Plugin weiter nicht; den Eintrag fügst du selbst ein"
+    ]
+  },
+  {
+    "version": "1.22.0",
+    "app": "0.8.57",
+    "titel": "Spulenpreis für die Filamentkosten",
+    "items": [
+      "Das Plugin schickt aus Spoolman zusätzlich den Preis und das Startgewicht jeder Spule sowie den Filamentpreis mit; Print Tuner rechnet damit unter Strom und Kosten die Filamentkosten je Druck",
+      "Kommentare und andere Felder bleiben weiter auf dem Pi; nur lesend über Moonraker"
+    ]
+  },
+  {
+    "version": "1.21.0",
+    "app": "0.8.43",
+    "titel": "Kameras, USB-Hubs und Lüfter erkennen",
+    "items": [
+      "Das Plugin meldet die Kameras, die Moonraker kennt (USB über V4L2 und Pi-Kameras über libcamera), und bei USB-Geräten die Geräteklasse, damit Print Tuner USB-Hubs erkennt",
+      "Im Live-Stand kommen Drehzahl und Leistung der Lüfter mit; Print Tuner merkt so, wenn ein Lüfter laufen soll, aber steht",
+      "Nur lesend über Moonraker; am Drucker wird nichts geändert"
+    ]
+  },
+  {
+    "version": "1.20.0",
+    "app": "0.8.28",
+    "titel": "Kamerabild bei Druckende",
+    "items": [
+      "Gleich bei Druckende, bei einem Abbruch und bei einem Klipper-Fehler holt das Plugin ein Standbild der Kamera, die Moonraker kennt (z. B. über Crowsnest), und schickt es an Print Tuner",
+      "In Print Tuner kannst du jederzeit „Jetzt ein Bild holen“ tippen; die Handy-Nachricht zu „Druck fertig“ bringt das Bild mit",
+      "Nur das eine Standbild, kein Video; nur wenn Kamerabilder für den Drucker in Print Tuner an sind. Am Drucker wird nichts geändert"
+    ]
+  },
+  {
+    "version": "1.19.0",
+    "app": "0.8.27",
+    "titel": "Was ein Klipper-Update bringt",
+    "items": [
+      "Bei jedem Eintrag des Update Managers kommt mit, wie viele Commits ein Update bringt und von wann der älteste davon ist",
+      "Print Tuner erkennt damit, welche Klipper-Änderungen mit dem nächsten Update kommen und ob sie deine Config betreffen",
+      "Nur Zahl und Datum, keine Commit-Texte; am Drucker wird nichts geändert"
+    ]
+  },
+  {
+    "version": "1.18.0",
+    "app": "0.8.21",
+    "titel": "Luftfeuchte und Spulenalter",
+    "items": [
+      "Feuchtesensoren in Klipper (BME280, SHT3x, HTU21D, AHT10) kommen mit dem Live-Stand mit.",
+      "Bei Spoolman-Spulen kommt dazu, seit wann sie in Gebrauch sind.",
+      "Print Tuner vergleicht damit, unter welchen Bedingungen Drucke fehlschlagen. Am Drucker wird nichts geändert."
+    ]
+  },
+  {
+    "version": "1.17.0",
+    "app": "0.8.20",
+    "titel": "Mesh je Druck",
+    "items": [
+      "Nach dem Startablauf merkt sich das Plugin das aktive Mesh, die Z-Verschiebung und den aktiven Print Head, nach dem Druck kommt die Z-Verschiebung noch einmal dazu",
+      "Print Tuner zeigt damit das Mesh im Zeitverlauf und erkennt, wenn du die erste Schicht bei jedem Druck von Hand nachstellst",
+      "Liest nur über Moonrakers Objekt-Abfrage; am Drucker wird nichts geändert"
+    ]
+  },
+  {
+    "version": "1.16.0",
+    "app": "0.8.18",
+    "titel": "G-Code-Dateien",
+    "items": [
+      "Auf Anfrage aus Print Tuner schickt das Plugin die Liste der G-Code-Dateien auf dem Drucker mit den Slicer-Angaben aus Moonraker (Slicer, Filament, Schichthöhe, Druckzeit)",
+      "Eine einzelne Datei zur Analyse, gzip-gepackt und höchstens 200 MB; Print Tuner speichert nur das Ergebnis",
+      "Liest nur über Moonrakers Datei-API; am Drucker wird nichts geändert, gelöscht oder gestartet"
+    ]
+  },
+  {
+    "version": "1.15.0",
+    "app": "0.8.17",
+    "titel": "Erweiterungen im extras-Ordner",
+    "items": [
+      "Das Plugin meldet, welche Module als Verknüpfung in klippy/extras (Klipper) und moonraker/components (Moonraker) liegen, mit dem Projektordner, auf den sie zeigen. So erkennt Print Tuner Erweiterungen wie Shake&Tune oder TMC-Autotune auch ohne Eintrag im Update-Manager",
+      "Liest nur Dateinamen und Verknüpfungsziele, keine Inhalte"
+    ]
+  },
+  {
+    "version": "1.14.0",
+    "app": "0.8.15",
+    "titel": "Live-Verbindung",
+    "items": [
+      "Das Plugin hält eine lange Anfrage zu Print Tuner offen. Will Print Tuner etwas (Config oder Log holen, eine bestätigte Config-Änderung schreiben, Live-Log), meldet sich das Plugin sofort statt nach bis zu einer Minute",
+      "Klipper bereit, Abbruch, Verbindung verloren, Druckbeginn und Druckende meldet das Plugin sofort mit einem Lebenszeichen",
+      "Live-Log: solange in Print Tuner die Log-Ansicht offen ist, schickt das Plugin alle 2 Sekunden nur die neuen Zeilen von klippy.log; sonst wie bisher nach jedem Druck und nach einem Abbruch",
+      "Automatische Updates nach Freigabe auf dem Pi: python -m print_tuner_pi aktualisieren an. Ohne diese Freigabe aktualisiert sich nichts von selbst"
+    ]
+  },
+  {
+    "version": "1.13.0",
+    "app": "0.8.14",
+    "titel": "Druckablauf",
+    "items": [
+      "Nach jedem Druckende (fertig, abgebrochen oder Fehler, Moonraker meldet es) schickt das Plugin eine Minute später klippy.log an Print Tuner. Daraus zeigt Print Tuner, wie lange Startablauf, Aufheizen, Messen, Toolwechsel und Endablauf gedauert haben – nur lesend"
+    ]
+  },
+  {
+    "version": "1.12.0",
+    "app": "0.8.10",
+    "titel": "Config-Änderungen schreiben (nur mit Freigabe)",
+    "items": [
+      "Config-Änderungen, die du in Print Tuner bestätigst, schreibt das Plugin auf den Drucker – aber nur, wenn du es auf dem Pi einmal mit „python -m print_tuner_pi schreiben an“ erlaubt hast (oder beim Installieren per SSH); „schreiben aus“ nimmt es zurück",
+      "Vorher legt es je Datei eine Sicherung unter config/print_tuner_sicherung/<Zeit>/ an und prüft, dass die Datei seit dem Vorschlag nicht geändert wurde",
+      "Nie geschrieben werden moonraker.conf, Dateien mit Zugangsdaten und neue Abschnitte [gcode_shell_command]; Klipper startet es nicht neu (RESTART machst du)"
+    ]
+  },
+  {
+    "version": "1.11.0",
+    "app": "0.7.60",
+    "titel": "Spoolman",
+    "items": [
+      "Ist in moonraker.conf [spoolman] eingerichtet, schickt das Plugin die Spulen (über Moonrakers Proxy), die aktive Spule und die Spule je Print Head (variable_spool_id in den Makros T0, T1 …) – nur lesend, bei Änderung sofort, sonst alle 10 Minuten"
+    ]
+  },
+  {
+    "version": "1.10.0",
+    "app": "0.7.59",
+    "titel": "Input-Shaper-Messungen",
+    "items": [
+      "Schickt nach SHAPER_CALIBRATE und TEST_RESONANCES Klippers Ergebnis (Konsolenzeilen) und die Messkurven (CSV aus /tmp) mit dem aktiven Print Head an Print Tuner – nur lesend, gerechnet wird weiter nur in Klipper",
+      "Der Dienst sieht dafür das echte /tmp, aber nur lesend (vorher eigenes /tmp); wirksam nach „Plugin aktualisieren“, bis dahin kommen nur die Zeilen ohne Kurven"
+    ]
+  },
+  {
+    "version": "1.9.0",
+    "app": "0.7.57",
+    "titel": "Druckhistorie",
+    "items": [
+      "Schickt die Druckaufträge aus der Moonraker-Historie (Datei, Status, Dauer, Filament je Werkzeug laut Slicer, Spoolman-Spulen) – nur lesend, ohne Vorschaubilder und Benutzernamen; ein neu gekoppelter Drucker holt die ganze Historie in Etappen nach"
+    ]
+  },
+  {
+    "version": "1.8.0",
+    "app": "0.7.51",
+    "titel": "Live-Stand für die Übersicht",
+    "items": [
+      "Meldet mit jedem Lebenszeichen Druckstatus mit Datei, Dauer und Fortschritt, die Temperaturen aller Heizungen und Sensoren (Ist, Soll, Leistung) sowie CPU-Last, Arbeitsspeicher und CPU-Temperatur des Pi – nur lesend über Moonraker"
+    ]
+  },
+  {
+    "version": "1.7.0",
+    "app": "0.7.35",
+    "frueher": "0.7.35",
+    "titel": "Druckstatus",
+    "items": [
+      "Meldet mit jedem Lebenszeichen den Druckstatus (print_stats.state), damit ein ausgeschalteter Drucker grau statt gelb erscheint"
+    ]
+  },
+  {
+    "version": "1.6.0",
+    "app": "0.7.22",
+    "frueher": "0.7.22",
+    "titel": "Weitere Logs",
+    "items": [
+      "Schickt mit klippy.log auch das Log vom Vortag, das Ende von moonraker.log, das Kernel-Log und den Drosselungs-Status des Pi"
+    ]
+  },
+  {
+    "version": "1.5.0",
+    "app": "0.7.21",
+    "frueher": "0.7.21",
+    "titel": "klippy.log",
+    "items": [
+      "Schickt klippy.log nach jedem Abbruch von Klipper von selbst und auf Anfrage"
+    ]
+  },
+  {
+    "version": "1.4.0",
+    "app": "0.7.7",
+    "frueher": "0.7.7",
+    "titel": "Offsets",
+    "items": [
+      "Schickt die Datei von [save_variables] (z. B. variables.cfg) mit Offsets und Dock-Positionen"
+    ]
+  },
+  {
+    "version": "1.3.0",
+    "app": "0.7.3",
+    "frueher": "0.7.3",
+    "titel": "Alles erkennen",
+    "items": [
+      "Meldet Pi-Modell, Webcams und Erweiterungen mit Updates, damit Print Tuner Komponenten selbst erkennt",
+      "Lizenz GPL-3.0"
+    ]
+  },
+  {
+    "version": "1.2.0",
+    "app": "0.7.2",
+    "frueher": "0.7.2",
+    "titel": "Steuerplatinen",
+    "items": [
+      "Meldet alle MCUs mit Chip, Takt und Firmware-Stand sowie die USB- und seriellen Geräte am Pi"
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "app": "0.7.1",
+    "frueher": "0.7.1",
+    "titel": "Installation per SSH",
+    "items": [
+      "Lässt sich aus Print Tuner per SSH installieren und aktualisieren"
+    ]
+  },
+  {
+    "version": "1.0.0",
+    "app": "0.7.0",
+    "frueher": "0.7.0",
+    "titel": "Erste Version",
+    "items": [
+      "Liest die Klipper-Config über Moonraker und schickt sie bei jeder Änderung an Print Tuner"
+    ]
+  }
+]

@@ -1,0 +1,39 @@
+"""Kleiner HTTP-Helfer (nur Standardbibliothek) für Print Tuner und Moonraker."""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+
+MAX_ANFRAGE = 4 * 1024 * 1024 - 64 * 1024  # Grenze des Servers (4 MB) mit Luft
+
+
+class HttpFehler(Exception):
+    def __init__(self, status: int, text: str):
+        super().__init__(f"{status}: {text}")
+        self.status = status
+
+
+def anfrage(url: str, daten: dict | None = None, token: str | None = None, timeout: float = 30, roh: bool = False,
+            grenze: int = MAX_ANFRAGE):
+    kopf = {"User-Agent": "print-tuner-pi"}
+    body = None
+    if daten is not None:
+        body = json.dumps(daten, ensure_ascii=False).encode()
+        if len(body) > grenze:
+            raise HttpFehler(413, f"Anfrage zu groß ({len(body) // 1024} kB, höchstens {grenze // 1024} kB)")
+        kopf["Content-Type"] = "application/json"
+    if token:
+        kopf["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=body, headers=kopf, method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            inhalt = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("detail", "")
+        except Exception:
+            detail = e.reason
+        raise HttpFehler(e.code, str(detail)) from None
+    return inhalt if roh else json.loads(inhalt or b"null")
