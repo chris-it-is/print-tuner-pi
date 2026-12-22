@@ -16,6 +16,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from . import moonraker_eintrag
+
 MAX = 40
 
 
@@ -119,6 +121,10 @@ def lesen(get, home: Path | None = None) -> dict:
                 continue  # ohne Namen nicht zuordenbar – würde den ganzen Bericht ungültig machen
             out["webcams"].append({"name": _t(w.get("name"), 60), "dienst": _t(w.get("service"), 40),
                                    "aktiv": bool(w.get("enabled", True))})
+    except Exception:  # noqa: BLE001
+        pass
+    try:   # ab 1.26.0: steht der Update-Eintrag des Plugins in moonraker.conf? Nur der Stand, nie der Inhalt der Datei
+        out["mainsail_eintrag"] = moonraker_eintrag.stand(get)
     except Exception:  # noqa: BLE001
         pass
     return out

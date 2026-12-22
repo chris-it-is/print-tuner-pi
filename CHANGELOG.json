@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.26.0",
+    "app": "0.8.98",
+    "titel": "Update-Eintrag automatisch",
+    "items": [
+      "Trägt den Abschnitt für Updates über Mainsail auf Wunsch selbst in moonraker.conf ein: nur nach deiner Bestätigung in Print Tuner und mit der Freigabe „schreiben an“ auf dem Pi",
+      "Schreibt dabei nur diesen einen festen Abschnitt, legt vorher eine Sicherung an, liest zurück und startet Moonraker neu (Klipper läuft weiter), nie während eines Drucks oder eines Updates",
+      "Fasst nichts an, wenn moonraker.conf oder eine eingebundene Datei von Hand geändert und noch nie von Moonraker geladen wurde: Ein Neustart würde das mitladen, und mit einem Fehler darin startet Moonraker nicht mehr",
+      "Nimmt Moonraker die Datei nicht an, steht moonraker.conf danach wieder wie vorher da, auch wenn Moonraker gar nicht mehr startet. Das Ergebnis nennt den Grund aus Moonrakers Log",
+      "Eigene Zeilen im Abschnitt wie channel oder refresh_interval bleiben erhalten",
+      "Meldet, ob der Eintrag fehlt, stimmt oder veraltet ist (ohne die Zeile persistent_files würde ein Update die Python-Umgebung löschen). moonraker.conf selbst verlässt den Pi weiterhin nicht"
+    ]
+  },
+  {
     "version": "1.25.0",
     "app": "0.8.84",
     "titel": "Klipper-Stand genau",

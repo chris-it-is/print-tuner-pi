@@ -34,7 +34,7 @@ import urllib.request
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, gcode, historie, kamera, live, mesh, platinen, schreiben, shaper, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, gcode, historie, kamera, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -263,6 +263,27 @@ class Agent:
         log.info("Config-Änderung %s: %s", "geschrieben" if erg["ok"] else "nicht geschrieben", erg["text"])
         if erg["ok"]:
             self.config_senden("vorschlag")
+        return erg
+
+    def mainsail_eintragen(self) -> dict | None:
+        """Ab 1.26.0: den in Print Tuner bestätigten Update-Eintrag in moonraker.conf setzen (moonraker_eintrag.py) und das
+        Ergebnis melden. moonraker.conf selbst geht dabei nie an Print Tuner."""
+        try:
+            auftrag = anfrage(self.z["server"].rstrip("/") + "/api/pi/v1/mainsail-auftrag", token=self.z["token"])
+        except HttpFehler as e:
+            if e.status == 404:
+                return None
+            raise
+        erlaubt = bool((zugang.lesen() or {}).get("schreiben"))   # Freigabe jedes Mal frisch von der Platte
+        try:
+            erg = moonraker_eintrag.ausfuehren(auftrag, self.mr_get, self.mr_post,
+                                               lambda pfad, inhalt: schreiben.hochladen(self.mr, pfad, inhalt), erlaubt, self._druckt)
+        except Exception as e:  # noqa: BLE001 – Print Tuner soll in jedem Fall ein Ergebnis bekommen
+            log.exception("Update-Eintrag: unerwarteter Fehler")
+            erg = moonraker_eintrag.unerwartet(e)
+        erg["text"] = erg["text"][:600]
+        self.pt(f"/mainsail-auftrag/{int(auftrag['id'])}", erg)
+        log.info("Update-Eintrag in moonraker.conf: %s", erg["text"])
         return erg
 
     def log_lesen(self) -> bytes:
@@ -585,6 +606,9 @@ class Agent:
                 await self._einmal("klippy.log nicht gesendet", self.log_senden, "angefordert")
             if r.get("config_schreiben"):
                 await self._einmal("Config-Änderung", self.config_schreiben)
+            if r.get("mainsail_auftrag"):   # ab 1.26.0
+                await self._einmal("Update-Eintrag", self.mainsail_eintragen)
+                self._jetzt.set()   # gleich neu melden: Print Tuner sieht dann, was Moonraker jetzt kennt
             if isinstance(r.get("gcode"), dict):
                 await asyncio.to_thread(self.gcode_senden, r["gcode"])
             self._aktuell = r.get("plugin_aktuell")
