@@ -49,15 +49,23 @@ schritt "Plugin von Print Tuner laden"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 curl -fsSL "$URL/api/pi/v1/paket.tar.gz" -o "$TMP/paket.tar.gz" || fail "Print Tuner unter $URL nicht erreichbar"
 tar -xzf "$TMP/paket.tar.gz" -C "$TMP"
+ok "Plugin geladen"
+
+# Ab 1.24.0: erst die Pakete, dann die Dateien. Klappt das Laden nicht (kein Internet), läuft ein vorhandenes Plugin
+# unverändert weiter, statt nach dem nächsten Neustart mit neuen Dateien und alten Paketen zu scheitern.
+schritt "Python-Umgebung einrichten"
 mkdir -p "$ZIEL"
+[ -x "$ZIEL/venv/bin/python" ] || python3 -m venv "$ZIEL/venv" || fail "python3-venv fehlt (sudo apt install python3-venv)"
+"$ZIEL/venv/bin/pip" install -q --disable-pip-version-check --require-hashes -r "$TMP/print-tuner-pi/requirements.txt" \
+  || fail "Python-Pakete ließen sich nicht laden (Internet am Pi?). Ein schon installiertes Plugin läuft unverändert weiter"
+(cd "$TMP/print-tuner-pi" && "$ZIEL/venv/bin/python" -B -c 'import print_tuner_pi.agent') \
+  || fail "Diese Plugin-Version startet auf dem Pi nicht. Ein schon installiertes Plugin läuft unverändert weiter"
+ok "Python-Umgebung bereit"
+
+schritt "Plugin nach $ZIEL kopieren"
 rm -rf "$ZIEL/print_tuner_pi"
 cp -a "$TMP/print-tuner-pi/." "$ZIEL/"
 ok "Plugin in $ZIEL"
-
-schritt "Python-Umgebung einrichten"
-[ -x "$ZIEL/venv/bin/python" ] || python3 -m venv "$ZIEL/venv" || fail "python3-venv fehlt (sudo apt install python3-venv)"
-"$ZIEL/venv/bin/pip" install -q --disable-pip-version-check --require-hashes -r "$ZIEL/requirements.txt"
-ok "Python-Umgebung bereit"
 
 schritt "Mit Print Tuner koppeln"
 (cd "$ZIEL" && venv/bin/python -m print_tuner_pi koppeln --server "$URL" --code "$CODE") || fail "Koppeln fehlgeschlagen"

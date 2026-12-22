@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import subprocess
 import sys
 from pathlib import Path
 
@@ -79,8 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.wahl == "jetzt":
             try:
                 print("✓", aktualisieren.jetzt(a.moonraker))
-            except (OSError, ValueError, HttpFehler) as e:
-                print(f"✗ Update fehlgeschlagen: {e}")
+            except (OSError, ValueError, HttpFehler, subprocess.SubprocessError) as e:
+                print(f"✗ Update fehlgeschlagen, die alte Fassung läuft weiter: {e}")
                 return 1
             return 0
         if a.wahl != "zeigen":

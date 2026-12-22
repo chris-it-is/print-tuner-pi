@@ -12,7 +12,8 @@
   des Pi aus Moonraker (Drosselung, CPU-Temperatur)
 - ab 1.20.0: Standbild der Kamera aus Moonrakers Webcam-Liste bei Druckende, Abbruch, Klipper-Fehler und auf Anfrage
   (kamera.py), nur wenn Print Tuner es für den Drucker eingeschaltet hat
-- bricht Moonraker oder Print Tuner weg, wird mit wachsender Pause neu verbunden
+- bricht Moonraker weg, wird mit wachsender Pause neu verbunden; ist nur Print Tuner kurz weg (Update, zu viele
+  Anfragen), bleibt die Verbindung zu Moonraker stehen und das Plugin sendet Wartendes später nach (ab 1.24.0)
 """
 from __future__ import annotations
 
@@ -50,6 +51,9 @@ LIVE_S = 2         # ab 1.14.0: Live-Log – so oft neue Zeilen holen, solange d
 LIVE_PRUEFEN_S = 20   # ohne neue Zeilen spätestens so oft fragen, ob die Ansicht noch offen ist
 LIVE_ANFANG = 16 * 1024   # beim Start des Live-Logs so viel vom Ende mitschicken (Zusammenhang)
 LIVE_MAX = 256 * 1024     # je Sendung höchstens so viel (sonst das Neueste)
+NEU_S = 10         # ab 1.24.0: erste Pause, wenn Print Tuner gerade nicht antwortet (danach verdoppelt, höchstens 5 Minuten)
+ENDGUELTIG = (400, 404, 405, 409, 413, 415, 422)   # Antworten, bei denen dieselben Daten auch später nicht angenommen werden
+DRUCKT = ("printing", "paused")
 SOFORT_RUHE_S = 1  # mehrere Ereignisse kurz hintereinander = ein Lebenszeichen
 GRENZE_KLIPPY, GRENZE_MOONRAKER, GRENZE_KERNEL = 3 * 1024 * 1024, 300 * 1024, 300 * 1024   # zusammen unter 4 MB
 _ROTIERT = re.compile(r"^klippy\.log\.\d{4}-\d{2}-\d{2}$")
@@ -84,7 +88,7 @@ def bereich(url: str, ab: int, timeout: float = 15) -> tuple[bytes, int]:
         if e.code == 416:   # nichts Neues (ab = Dateigröße) oder Datei kleiner geworden
             m = re.search(r"/(\d+)$", e.headers.get("Content-Range") or "")
             return b"", int(m.group(1)) if m else 0
-        raise HttpFehler(e.code, str(e.reason)) from None
+        raise HttpFehler(403 if e.code == 401 else e.code, str(e.reason)) from None   # 401 von Moonraker: siehe Agent._mr
 
 
 def _ab_zeile(inhalt: bytes, abgeschnitten: bool) -> str:
@@ -128,26 +132,41 @@ class Agent:
         self._live_an = asyncio.Event()     # Log-Ansicht in Print Tuner offen
         self._log_pos: int | None = None    # Live-Log: bis hierher gesendet
         self._aktuell: str | None = None    # Plugin-Version, die Print Tuner mitbringt (für automatische Updates)
+        self._mesh_offen: dict | None = None   # Mesh des letzten Drucks, das Print Tuner noch nicht hat
 
     # ---------- Moonraker ----------
 
+    def _mr(self, *a, **k):
+        """Moonraker fragen. 401 heißt hier „Moonraker verlangt eine Anmeldung“, nicht „neu koppeln“ (das gilt nur für 401
+        von Print Tuner und beendet das Plugin); deshalb kommt es als 403 weiter (ab 1.24.0)."""
+        try:
+            return anfrage(*a, **k)
+        except HttpFehler as e:
+            if e.status != 401:
+                raise
+            raise HttpFehler(403, "Moonraker verlangt eine Anmeldung. In moonraker.conf fehlt unter [authorization] "
+                                  "trusted_clients der Eintrag 127.0.0.1") from None
+
     def mr_get(self, pfad: str, roh: bool = False):
-        return anfrage(self.mr + pfad, timeout=15, roh=roh)
+        return self._mr(self.mr + pfad, timeout=15, roh=roh)
 
     def mr_post(self, pfad: str, daten: dict):
-        return anfrage(self.mr + pfad, daten, timeout=15)
+        return self._mr(self.mr + pfad, daten, timeout=15)
 
     def info(self) -> dict:
+        z = zugang.lesen() or self.z   # Freigaben frisch von der Platte: „schreiben an“ gilt ohne Neustart (ab 1.24.0)
         i = {"plugin_version": VERSION, "hostname": socket.gethostname(), "python": platform.python_version(),
-             "schreiben_erlaubt": bool(self.z.get("schreiben")),
-             "auto_update": bool((zugang.lesen() or self.z).get("auto_update"))}
+             "schreiben_erlaubt": bool(z.get("schreiben")), "auto_update": bool(z.get("auto_update"))}
         try:
             s = self.mr_get("/server/info")["result"]
             i.update(moonraker_version=s.get("moonraker_version"), klippy_state=s.get("klippy_state"))
             p = self.mr_get("/printer/info")["result"]
             i["klipper_version"] = p.get("software_version")
         except Exception as e:  # Klipper aus o. ä. – trotzdem melden
-            i.setdefault("klippy_state", f"nicht erreichbar ({type(e).__name__})")
+            zu = isinstance(e, HttpFehler) and e.status == 403
+            i.setdefault("klippy_state", f"nicht erreichbar ({'Moonraker verlangt eine Anmeldung' if zu else type(e).__name__})")
+            if zu:
+                log.warning("%s", e)
         try:  # ab 1.20.0: welche Kamera Moonraker kennt (nur der Name)
             k = self._kamera.finden(self.mr_get)
             i["kamera"] = k["name"] if k else ""
@@ -201,6 +220,8 @@ class Agent:
             return False
         if time.monotonic() - getattr(self, "_update_versucht", -1e9) < 3600:
             return False
+        if self._druckt():
+            return False   # ab 1.24.0: erst nach dem Druck, sonst gehen Mesh und Log dieses Drucks verloren
         self._update_versucht = time.monotonic()
         try:
             self.mr_post("/machine/services/start?service=" + aktualisieren.DIENST, {})
@@ -208,6 +229,13 @@ class Agent:
             return True
         except Exception as e:  # noqa: BLE001 – ohne Update-Dienst (alte Installation): beim nächsten Mal
             log.warning("Update-Dienst nicht startbar (%s) – einmal neu installieren", e)
+            return False
+
+    def _druckt(self) -> bool:
+        try:
+            q = self.mr_get("/printer/objects/query?print_stats=state")["result"]["status"]
+            return q.get("print_stats", {}).get("state") in DRUCKT
+        except Exception:  # noqa: BLE001 – Klipper oder Moonraker aus: dann druckt er auch nicht
             return False
 
     def config_senden(self, anlass: str) -> dict | None:
@@ -230,6 +258,7 @@ class Agent:
             raise
         erlaubt = bool((zugang.lesen() or {}).get("schreiben"))   # Freigabe jedes Mal frisch von der Platte
         erg = schreiben.ausfuehren(self.mr, auftrag, schreiben.lesen_ueber(self.mr_get), erlaubt)
+        erg["text"] = erg["text"][:600]
         self.pt(f"/config-auftrag/{int(auftrag['id'])}", erg)
         log.info("Config-Änderung %s: %s", "geschrieben" if erg["ok"] else "nicht geschrieben", erg["text"])
         if erg["ok"]:
@@ -325,10 +354,11 @@ class Agent:
 
     def mesh_senden(self) -> dict | None:
         """Ab 1.17.0: Mesh, Z-Verschiebung am Anfang und Ende und aktiver Print Head des gerade beendeten Drucks."""
-        st = self._mesh.ende(self.mr_get)
+        st = self._mesh_offen = self._mesh.ende(self.mr_get) or self._mesh_offen
         if not st:
             return None
         r = self.pt("/mesh", st)
+        self._mesh_offen = None
         log.info("Mesh des Drucks gesendet (%s)", "mit Mesh" if st.get("matrix") else "ohne Mesh")
         return r
 
@@ -399,6 +429,7 @@ class Agent:
             await ws.send(json.dumps({"jsonrpc": "2.0", "method": "server.connection.identify", "id": next(self._ids),
                                       "params": {"client_name": "print-tuner", "version": VERSION, "type": "agent",
                                                  "url": self.z["server"]}}))
+            await self._druckstatus_abonnieren(ws)
             log.info("Bei Moonraker als Agent angemeldet")
             async for nachricht in ws:
                 try:
@@ -412,6 +443,10 @@ class Agent:
                 elif m.get("method") == "notify_klippy_ready":
                     self._aenderung.set()  # nach Neustart von Klipper (z. B. SAVE_CONFIG) neu einlesen
                     self._jetzt.set()
+                    await self._druckstatus_abonnieren(ws)   # Abos enden mit Klipper
+                elif m.get("method") == "notify_status_update":
+                    if ((m.get("params") or [{}])[0] or {}).get("print_stats", {}).get("state"):
+                        self._jetzt.set()  # ab 1.24.0: Pause und Fortsetzen sofort
                 elif m.get("method") == "notify_klippy_disconnected":
                     self._jetzt.set()      # ab 1.14.0: Klipper weg – sofort melden
                 elif m.get("method") == "notify_gcode_response":
@@ -440,41 +475,64 @@ class Agent:
                 elif m.get("error") and m.get("id") == 1:
                     raise RuntimeError(f"Moonraker lehnt die Anmeldung ab: {m['error'].get('message')}")
 
+    async def _druckstatus_abonnieren(self, ws):
+        """Ab 1.24.0: nur der Druckzustand (printing, paused …); Moonraker meldet ihn einzeln, wenn er wechselt."""
+        await ws.send(json.dumps({"jsonrpc": "2.0", "method": "printer.objects.subscribe", "id": next(self._ids),
+                                  "params": {"objects": {"print_stats": ["state"]}}}))
+
+    async def _nachsenden(self, was: str, fn, *args):
+        """Ab 1.24.0: senden, bis es klappt. Kurze Aussetzer (429, 5xx, Netz weg) warten mit wachsender Pause; lehnt Print
+        Tuner die Daten ab, ist Schluss damit; ein ungültiger Zugang (401) beendet die Schleifen wie bisher."""
+        pause = NEU_S
+        while True:
+            try:
+                return await asyncio.to_thread(fn, *args)
+            except HttpFehler as e:
+                if e.status == 401:
+                    raise
+                if e.status in ENDGUELTIG:
+                    log.warning("%s nicht angenommen (%s)", was, e)
+                    return None
+                grund = e
+            except OSError as e:
+                grund = e
+            log.warning("%s nicht gesendet (%s), neuer Versuch in %d s", was, grund, pause)
+            await asyncio.sleep(pause)
+            pause = min(pause * 2, 300)
+
+    async def _einmal(self, was: str, fn, *args):
+        """Ab 1.24.0: Bitte von Print Tuner erfüllen; klappt es nicht, fragt Print Tuner beim nächsten Lebenszeichen wieder."""
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except HttpFehler as e:
+            if e.status == 401:
+                raise
+            log.warning("%s: %s", was, e)
+        except OSError as e:
+            log.warning("%s: %s", was, e)
+        return None
+
     async def _aenderungen(self):
         while True:
             await self._aenderung.wait()
             await asyncio.sleep(RUHE_S)
             self._aenderung.clear()
-            await asyncio.to_thread(self.config_senden, "aenderung")
+            await self._nachsenden("Config", self.config_senden, "aenderung")
 
     async def _abbrueche(self):
         while True:
             await self._abbruch.wait()
             await asyncio.sleep(ABBRUCH_S)
             self._abbruch.clear()
-            await asyncio.to_thread(self.log_senden, "abbruch")
+            await self._nachsenden("klippy.log", self.log_senden, "abbruch")
 
     async def _drucke(self):
         while True:
             await self._druckende.wait()
             await asyncio.sleep(DRUCKENDE_S)
             self._druckende.clear()
-            try:
-                await asyncio.to_thread(self.mesh_senden)
-            except HttpFehler as e:
-                if e.status == 401:
-                    raise
-                log.warning("Mesh nach dem Druck nicht gesendet (%s)", e)   # älterer Server (404) oder kurz weg
-            except OSError as e:
-                log.warning("Mesh nach dem Druck nicht gesendet (%s)", e)
-            try:
-                await asyncio.to_thread(self.log_senden, "druckende")
-            except HttpFehler as e:
-                if e.status == 401:
-                    raise
-                log.warning("klippy.log nach dem Druck nicht gesendet (%s)", e)
-            except OSError as e:
-                log.warning("klippy.log nach dem Druck nicht gesendet (%s)", e)
+            await self._nachsenden("Mesh des Drucks", self.mesh_senden)
+            await self._nachsenden("klippy.log nach dem Druck", self.log_senden, "druckende")
 
     async def _mesh_schauen(self):
         """Ab 1.17.0: während eines Drucks das Mesh nach dem Startablauf merken (nur lesen)."""
@@ -503,20 +561,30 @@ class Agent:
                     log.warning("Input-Shaper-Messung nicht gesendet (%s) – neuer Versuch in einer Minute", e)
 
     async def _melden(self):
+        pause = NEU_S
         while True:
             self._jetzt.clear()
-            r = await asyncio.to_thread(self.stand_melden)
+            r = await self._einmal("Lebenszeichen nicht gesendet", self.stand_melden)
+            if r is None:   # Print Tuner antwortet gerade nicht: warten, aber mit Moonraker verbunden bleiben
+                try:
+                    await asyncio.wait_for(self._jetzt.wait(), pause)
+                    await asyncio.sleep(NEU_S)
+                except asyncio.TimeoutError:
+                    pass
+                pause = min(pause * 2, 300)
+                continue
+            pause = NEU_S
             if r.get("log_live"):
                 self._live_an.set()
             self._kamera_an = bool(r.get("kamera"))
             if r.get("kamera_anfordern"):
                 await asyncio.to_thread(self.kamera_senden, "angefordert")
             if r.get("config_anfordern"):
-                await asyncio.to_thread(self.config_senden, "angefordert")
+                await self._einmal("Config nicht gesendet", self.config_senden, "angefordert")
             if r.get("log_anfordern"):
-                await asyncio.to_thread(self.log_senden, "angefordert")
+                await self._einmal("klippy.log nicht gesendet", self.log_senden, "angefordert")
             if r.get("config_schreiben"):
-                await asyncio.to_thread(self.config_schreiben)
+                await self._einmal("Config-Änderung", self.config_schreiben)
             if isinstance(r.get("gcode"), dict):
                 await asyncio.to_thread(self.gcode_senden, r["gcode"])
             self._aktuell = r.get("plugin_aktuell")
@@ -529,17 +597,23 @@ class Agent:
 
     async def _warten(self):
         """Lange Anfrage an Print Tuner (ab 1.14.0): kommt zurück, sobald Print Tuner etwas will."""
+        weg = False
         while True:
             try:
                 r = await asyncio.to_thread(self.pt_get, f"/warten?s={WARTEN_S}", WARTEN_S + 15)
             except HttpFehler as e:
                 if e.status == 401:
                     raise
-                await asyncio.sleep(300 if e.status in (404, 405) else 10)   # älterer Server ohne /warten
+                weg = e.status not in (404, 405)
+                await asyncio.sleep(10 if weg else 300)   # 404/405: älterer Server ohne /warten
                 continue
             except OSError:
+                weg = True
                 await asyncio.sleep(10)
                 continue
+            if weg:   # Print Tuner ist wieder da: gleich melden, nicht erst nach der langen Pause
+                weg = False
+                self._jetzt.set()
             if r.get("log_live"):
                 self._live_an.set()
             if r.get("etwas"):
@@ -590,9 +664,20 @@ class Agent:
     async def laufen(self):
         pause = 5
         while True:
+            beginn = time.monotonic()
             try:
-                await asyncio.to_thread(self.config_senden, "start")
-                pause = 5
+                try:
+                    await asyncio.to_thread(self.config_senden, "start")
+                except HttpFehler as e:
+                    if e.status == 401:
+                        raise
+                    # ab 1.24.0: Eine abgelehnte Config hält das Plugin nicht mehr auf, es meldet sich trotzdem
+                    log.warning("Config beim Start nicht gesendet (%s)", e)
+                    if e.status not in ENDGUELTIG:
+                        self._aenderung.set()
+                except OSError as e:
+                    log.warning("Config beim Start nicht gesendet (%s)", e)
+                    self._aenderung.set()
                 await self._schleifen()
             except HttpFehler as e:
                 if e.status == 401:
@@ -608,5 +693,7 @@ class Agent:
                     log.warning("Print Tuner: %s", e)
             except (OSError, websockets.WebSocketException, RuntimeError) as e:
                 log.warning("Verbindung unterbrochen: %s", e)
+            if time.monotonic() - beginn > 120 and pause != 600:
+                pause = 5   # lief eine Weile: gleich wieder verbinden
             await asyncio.sleep(pause)
             pause = min(pause * 2, 300)

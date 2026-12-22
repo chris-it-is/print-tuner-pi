@@ -1,5 +1,26 @@
 [
   {
+    "version": "1.25.0",
+    "app": "0.8.84",
+    "titel": "Klipper-Stand genau",
+    "items": [
+      "Meldet das Datum der installierten Klipper-Fassung. Print Tuner zeigt vor einem Update damit nur Änderungen, die wirklich neu sind"
+    ]
+  },
+  {
+    "version": "1.24.0",
+    "app": "0.8.82",
+    "titel": "Robuster bei Störungen",
+    "items": [
+      "Config-Änderungen werden ganz oder gar nicht geschrieben: Klappt eine von mehreren Dateien nicht, stehen alle wieder wie vorher da; danach liest das Plugin jede Datei zurück und vergleicht",
+      "Updates laden erst alle Pakete und starten die neue Version zur Probe; startet sie nicht, bleibt die alte in Betrieb. Während eines Drucks gibt es kein Update",
+      "Pause und Fortsetzen meldet das Plugin sofort",
+      "Ist Print Tuner gerade nicht erreichbar, kommen Config, Log, Mesh und Ergebnisse später nach; „schreiben an“ und „aktualisieren an“ gelten ohne Neustart",
+      "Verlangt Moonraker eine Anmeldung, läuft das Plugin weiter und nennt den fehlenden Eintrag in moonraker.conf",
+      "Änderungen, die Befehle auf dem Pi ausführen würden (gcode_shell_command), lehnt es auch eingerückt oder im SAVE_CONFIG-Block ab"
+    ]
+  },
+  {
     "version": "1.23.0",
     "app": "0.8.73",
     "titel": "Updates über Mainsail",

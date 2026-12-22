@@ -7,8 +7,10 @@ nicht setzen, wie beim Schreiben der Config). Dann gilt:
 2. Ist sie neuer, startet der Dienst über Moonraker den Update-Dienst print-tuner-pi-update (steht in moonraker.asvc).
    Der laufende Dienst selbst darf seine Dateien nicht ändern (systemd: ProtectHome=read-only).
 3. Der Update-Dienst (`aktualisieren jetzt`) lädt das Paket von dem Print Tuner, mit dem das Plugin gekoppelt ist,
-   prüft Version und Inhalt, tauscht nur den Ordner print_tuner_pi (und requirements.txt, dann pip mit Prüfsummen)
-   und startet print-tuner-pi über Moonraker neu. Zugang, Freigaben und die Config bleiben unberührt.
+   prüft Version und Inhalt, holt zuerst die Python-Pakete (pip mit Prüfsummen), probiert die neue Fassung aus und
+   tauscht erst dann den Ordner print_tuner_pi. Geht etwas schief, läuft die alte Fassung unverändert weiter (ab 1.24.0).
+   Danach startet print-tuner-pi über Moonraker neu. Zugang, Freigaben und die Config bleiben unberührt.
+   Während eines Drucks passiert nichts.
    Ab 1.23.0 kommt release_info.json mit (nur wenn der Server einen GitHub-Spiegel hat): Dann zeigt Mainsail die neue
    Version auch im Update Manager richtig an.
 """
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -65,12 +68,22 @@ def paket_pruefen(roh: bytes) -> tuple[tarfile.TarFile, str]:
     return tar, m.group(1)
 
 
+def _druckt(moonraker: str) -> bool:
+    try:
+        r = anfrage(moonraker + "/printer/objects/query?print_stats=state", timeout=10)
+        return r["result"]["status"].get("print_stats", {}).get("state") in ("printing", "paused")
+    except Exception:  # noqa: BLE001 – Klipper oder Moonraker aus: dann druckt er auch nicht
+        return False
+
+
 def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_starten: bool = True) -> str:
     z = zugang.lesen() or {}
     if not z.get("auto_update"):
         return "Automatische Updates sind nicht freigegeben (aktualisieren an)"
     if not z.get("server"):
         return "Nicht gekoppelt"
+    if neu_starten and _druckt(moonraker):
+        return "Gerade läuft ein Druck, das Update kommt danach"
     with urllib.request.urlopen(urllib.request.Request(z["server"].rstrip("/") + "/api/pi/v1/paket.tar.gz",
                                                        headers={"User-Agent": "print-tuner-pi"}), timeout=60) as r:
         roh = r.read(MAX_PAKET + 1)
@@ -84,21 +97,32 @@ def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_start
         quelle = Path(tmp) / "print-tuner-pi"
         alt_req = (ziel / "requirements.txt").read_text(encoding="utf-8") if (ziel / "requirements.txt").exists() else ""
         neu_req = (quelle / "requirements.txt").read_text(encoding="utf-8") if (quelle / "requirements.txt").exists() else ""
-        ersatz = ziel / "print_tuner_pi.neu"
-        shutil.rmtree(ersatz, ignore_errors=True)
-        shutil.copytree(quelle / "print_tuner_pi", ersatz)
-        alt = ziel / "print_tuner_pi.alt"
+        # erst alles Nötige bereitlegen und ausprobieren, dann tauschen: Bis dahin ist am laufenden Plugin nichts geändert
+        if neu_req and neu_req != alt_req:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", "--disable-pip-version-check", "--require-hashes",
+                            "-r", str(quelle / "requirements.txt")], check=True, timeout=600)
+        probe = subprocess.run([sys.executable, "-B", "-c", "import print_tuner_pi.agent as a; a.Agent"], cwd=quelle, capture_output=True,
+                               text=True, timeout=60, env={**os.environ, "PYTHONPATH": str(quelle)}, check=False)
+        if probe.returncode:
+            raise ValueError(f"Version {version} startet nicht ({(probe.stderr.strip().splitlines() or ['ohne Meldung'])[-1][:200]}), "
+                             f"{VERSION} läuft weiter")
+        ersatz, alt = ziel / "print_tuner_pi.neu", ziel / "print_tuner_pi.alt"
+        for ordner in (ersatz, alt):
+            shutil.rmtree(ordner, ignore_errors=True)
+        try:
+            shutil.copytree(quelle / "print_tuner_pi", ersatz)
+            (ziel / "print_tuner_pi").rename(alt)
+            ersatz.rename(ziel / "print_tuner_pi")
+        except OSError:
+            if alt.exists() and not (ziel / "print_tuner_pi").exists():
+                alt.rename(ziel / "print_tuner_pi")
+            raise
+        finally:
+            shutil.rmtree(ersatz, ignore_errors=True)
         shutil.rmtree(alt, ignore_errors=True)
-        (ziel / "print_tuner_pi").rename(alt)
-        ersatz.rename(ziel / "print_tuner_pi")
-        shutil.rmtree(alt, ignore_errors=True)
-        for name in ("CHANGELOG.json", "README.md", "LICENSE", "install.sh", "release_info.json"):
+        for name in ("requirements.txt", "CHANGELOG.json", "README.md", "LICENSE", "install.sh", "release_info.json"):
             if (quelle / name).exists():
                 shutil.copy2(quelle / name, ziel / name)
-        if neu_req and neu_req != alt_req:
-            (ziel / "requirements.txt").write_text(neu_req, encoding="utf-8")
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", "--disable-pip-version-check", "--require-hashes",
-                            "-r", str(ziel / "requirements.txt")], check=True, timeout=600)
     if neu_starten:
         anfrage(moonraker + f"/machine/services/restart?service={HAUPTDIENST}", {}, timeout=30)
     return f"Aktualisiert: {VERSION} → {version}"

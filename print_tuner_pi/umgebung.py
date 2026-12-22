@@ -3,6 +3,8 @@
 - /machine/system_info: Pi-Modell, Arbeitsspeicher, Betriebssystem
 - /machine/update/status: Einträge des Update Managers (Name, Typ, Version; ab 1.19.0 Zahl der Commits bis zum Update und
   das Datum des ältesten davon) – ohne Commit-Texte oder URLs
+- ab 1.25.0: Datum des installierten Klipper-Commits (`git log -1` in ~/klipper, liest nur). Damit weiß Print Tuner genau,
+  welche Klipper-Änderungen schon drin sind; der Versionsname (v0.13.0-708) verrät es nicht
 - /server/webcams/list: Name und Dienst der Webcams – ohne Stream-Adressen
 - ab 1.15.0: Klipper-Module in ~/klipper/klippy/extras und Moonraker-Komponenten in ~/moonraker/moonraker/components,
   die Verknüpfungen sind (so installieren Erweiterungen wie Shake&Tune, TMC Autotune, LED Effect, Timelapse) – nur Name
@@ -11,6 +13,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 MAX = 40
@@ -55,6 +58,20 @@ def module(home: Path | None = None) -> list[dict]:
     return out
 
 
+def klipper_vom(home: Path | None = None) -> int | None:
+    """Zeitpunkt (Unix-Sekunden) des installierten Klipper-Commits; None ohne Git-Ordner oder ohne Antwort in 5 s."""
+    ordner = (home or Path.home()) / "klipper"
+    if not (ordner / ".git").exists():
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(ordner), "log", "-1", "--format=%ct", "HEAD"], capture_output=True, text=True,
+                           timeout=5, check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    t = r.stdout.strip()
+    return int(t) if r.returncode == 0 and t.isdigit() else None
+
+
 def lesen(get, home: Path | None = None) -> dict:
     out: dict = {"rechner": {}, "erweiterungen": [], "webcams": [], "module": []}
     try:
@@ -91,6 +108,8 @@ def lesen(get, home: Path | None = None) -> dict:
                 if daten:
                     eintrag["neu_ab"] = min(daten)
                     eintrag["gelistet"] = len(daten)
+            if name.lower() == "klipper" and (vom := klipper_vom(home)):
+                eintrag["stand_vom"] = vom
             out["erweiterungen"].append(eintrag)
     except Exception:  # noqa: BLE001
         pass
