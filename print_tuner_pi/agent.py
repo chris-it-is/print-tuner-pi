@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import gzip
+import hashlib
 import itertools
 import json
 import logging
@@ -31,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 import websockets
 
@@ -71,6 +73,20 @@ def kernel_log() -> bytes:
         if r.returncode == 0 and r.stdout.strip() and b"No journal files" not in r.stdout[:200]:
             return r.stdout
     return b""
+
+
+def geraet(wurzel: Path = Path("/")) -> str:
+    """Kennung dieses Geräts (ab 1.27.0): Damit merkt Print Tuner, wenn eine kopierte SD-Karte in zwei Geräten steckt. Nur ein
+    Hash der Seriennummer, ohne eine der Netzwerkkarte; beides liegt nicht auf der Karte."""
+    for muster in ("sys/firmware/devicetree/base/serial-number", "sys/class/net/e*/address", "sys/class/net/w*/address"):
+        for p in sorted(wurzel.glob(muster)):
+            try:
+                nummer = p.read_text(encoding="ascii", errors="ignore").strip("\0 \n")
+            except OSError:
+                continue
+            if nummer.strip("0:"):
+                return hashlib.sha256(f"print-tuner-pi {nummer}".encode()).hexdigest()[:12]
+    return ""
 
 
 def bereich(url: str, ab: int, timeout: float = 15) -> tuple[bytes, int]:
@@ -124,6 +140,7 @@ class Agent:
         self._live_namen: list[str] = []  # Heizungen und Sensoren aus Klipper, alle 10 Minuten neu
         self._live_seit = 0.0
         self._historie_seit: float | None = None  # ab wann Print Tuner Druckaufträge haben will (aus /stand)
+        self._historie_bekannt: list = []        # Kennungen der letzten geschickten Aufträge
         self._spoolman: tuple[str, float] = ("", 0.0)  # (Kennung, Zeitpunkt) des zuletzt gesendeten Spoolman-Stands
         self._shaper = shaper.Sammler()
         self._messungen: list[dict] = []   # fertige Input-Shaper-Messungen, die noch zu senden sind
@@ -156,12 +173,15 @@ class Agent:
     def info(self) -> dict:
         z = zugang.lesen() or self.z   # Freigaben frisch von der Platte: „schreiben an“ gilt ohne Neustart (ab 1.24.0)
         i = {"plugin_version": VERSION, "hostname": socket.gethostname(), "python": platform.python_version(),
-             "schreiben_erlaubt": bool(z.get("schreiben")), "auto_update": bool(z.get("auto_update"))}
+             "schreiben_erlaubt": bool(z.get("schreiben")), "auto_update": bool(z.get("auto_update")),
+             "geraet": geraet()}
         try:
             s = self.mr_get("/server/info")["result"]
             i.update(moonraker_version=s.get("moonraker_version"), klippy_state=s.get("klippy_state"))
             p = self.mr_get("/printer/info")["result"]
             i["klipper_version"] = p.get("software_version")
+            if p.get("state") not in (None, "ready"):   # ab 1.27.0: warum Klipper steht, in seinen Worten
+                i["klippy_meldung"] = str(p.get("state_message") or "").strip()[:300]
         except Exception as e:  # Klipper aus o. ä. – trotzdem melden
             zu = isinstance(e, HttpFehler) and e.status == 403
             i.setdefault("klippy_state", f"nicht erreichbar ({'Moonraker verlangt eine Anmeldung' if zu else type(e).__name__})")
@@ -243,7 +263,7 @@ class Agent:
         if not inhalt:
             log.warning("Keine printer.cfg im Config-Ordner gefunden")
             return None
-        r = self.pt("/config", {"dateien": inhalt, "haupt": haupt, "anlass": anlass})
+        r = self.pt("/config", {"dateien": inhalt, "haupt": haupt, "anlass": anlass, "geraet": geraet()})
         self.gesendet += 1
         log.info("Config gesendet (%s): %s", anlass, "neuer Stand gespeichert" if r.get("gespeichert") else "unverändert")
         return r
@@ -430,12 +450,14 @@ class Agent:
             log.debug("Spoolman nicht lesbar: %s", e)
         if self._historie_seit is not None:   # Print Tuner will Aufträge ab diesem Start (Antwort aufs letzte Lebenszeichen)
             try:
-                daten["historie"] = historie.lesen(self.mr_get, self._historie_seit)
+                daten["historie"] = historie.lesen(self.mr_get, self._historie_seit, self._historie_bekannt)
             except Exception as e:  # noqa: BLE001 – ohne [history] in Moonraker: nichts schicken
                 log.debug("Druckhistorie nicht lesbar: %s", e)
         r = self.pt("/stand", daten)
         seit = r.get("historie_seit")
         self._historie_seit = float(seit) if isinstance(seit, (int, float)) else None
+        if daten.get("historie"):   # angekommen: die letzten Aufträge nicht bei jedem Lebenszeichen noch einmal schicken
+            self._historie_bekannt = (self._historie_bekannt + [historie.kennung(j) for j in daten["historie"]])[-50:]
         if "platinen" in daten:
             self._platinen = (ohne_statistik, time.monotonic())
         if "spoolman" in daten:

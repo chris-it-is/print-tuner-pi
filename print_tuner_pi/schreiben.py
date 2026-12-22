@@ -14,6 +14,7 @@ Klipper startet es nicht neu – das macht der Nutzer (RESTART).
 from __future__ import annotations
 
 import hashlib
+import http.client
 import re
 import time
 import urllib.error
@@ -23,7 +24,7 @@ import uuid
 from collections import Counter
 
 from . import dateien
-from .http import HttpFehler
+from .http import HalbeAntwort, HttpFehler
 
 SICHERUNG = "print_tuner_sicherung"
 MAX_DATEIEN = 20
@@ -75,6 +76,8 @@ def hochladen(moonraker: str, pfad: str, inhalt: str, timeout: float = 30) -> No
             r.read()
     except urllib.error.HTTPError as e:
         raise Abgelehnt(f"Moonraker lehnt das Schreiben von {pfad} ab ({e.code})") from None
+    except http.client.HTTPException as e:   # ab 1.27.0: abgerissen; der Aufrufer liest zurück und stellt den alten Stand her
+        raise HalbeAntwort(f"Antwort unvollständig ({type(e).__name__})") from None
 
 
 def pruefen(auftrag: dict, lesen) -> list[tuple[str, str, str]]:

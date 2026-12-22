@@ -26,6 +26,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import zlib
 from pathlib import Path
 
 from . import VERSION, zugang
@@ -57,8 +58,11 @@ def _sicher(m: tarfile.TarInfo) -> bool:
 
 def paket_pruefen(roh: bytes) -> tuple[tarfile.TarFile, str]:
     """→ (Archiv, Version im Paket). Nur reguläre Dateien unter print-tuner-pi/, keine Links, kein ../."""
-    tar = tarfile.open(fileobj=io.BytesIO(roh), mode="r:gz")
-    mitglieder = tar.getmembers()
+    try:
+        tar = tarfile.open(fileobj=io.BytesIO(roh), mode="r:gz")
+        mitglieder = tar.getmembers()
+    except (tarfile.TarError, EOFError, zlib.error) as e:   # abgerissener Download
+        raise ValueError(f"Paket unvollständig angekommen ({type(e).__name__}), {VERSION} läuft weiter") from None
     if not mitglieder or not all(_sicher(m) for m in mitglieder):
         raise ValueError("Paket enthält unerwartete Einträge")
     init = tar.extractfile("print-tuner-pi/print_tuner_pi/__init__.py")
@@ -111,6 +115,7 @@ def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_start
             shutil.rmtree(ordner, ignore_errors=True)
         try:
             shutil.copytree(quelle / "print_tuner_pi", ersatz)
+            os.sync()   # ab 1.27.0: erst auf der SD-Karte, dann tauschen; sonst sind die Dateien nach einem Stromausfall leer
             (ziel / "print_tuner_pi").rename(alt)
             ersatz.rename(ziel / "print_tuner_pi")
         except OSError:
@@ -123,6 +128,7 @@ def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_start
         for name in ("requirements.txt", "CHANGELOG.json", "README.md", "LICENSE", "install.sh", "release_info.json"):
             if (quelle / name).exists():
                 shutil.copy2(quelle / name, ziel / name)
+        os.sync()
     if neu_starten:
         anfrage(moonraker + f"/machine/services/restart?service={HAUPTDIENST}", {}, timeout=30)
     return f"Aktualisiert: {VERSION} → {version}"

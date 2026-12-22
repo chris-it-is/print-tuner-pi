@@ -11,6 +11,8 @@
 # shellcheck disable=SC1111
 set -euo pipefail
 
+{ # Ab 1.27.0 liest bash das ganze Skript, bevor es etwas tut: Reißt „curl … | bash“ mittendrin ab, passiert nichts Halbes
+
 URL="__PRINT_TUNER_URL__"
 ZIEL="$HOME/print-tuner-pi"
 DIENST="print-tuner-pi"
@@ -63,8 +65,15 @@ mkdir -p "$ZIEL"
 ok "Python-Umgebung bereit"
 
 schritt "Plugin nach $ZIEL kopieren"
-rm -rf "$ZIEL/print_tuner_pi"
+# Ab 1.27.0: erst fertig auf der SD-Karte, dann tauschen. Ein Abriss oder Stromausfall mittendrin ließ sonst ein halbes Plugin zurück
+rm -rf "$ZIEL/print_tuner_pi.neu"
+mv "$TMP/print-tuner-pi/print_tuner_pi" "$TMP/neu"
+cp -a "$TMP/neu" "$ZIEL/print_tuner_pi.neu"
 cp -a "$TMP/print-tuner-pi/." "$ZIEL/"
+sync
+rm -rf "$ZIEL/print_tuner_pi"
+mv "$ZIEL/print_tuner_pi.neu" "$ZIEL/print_tuner_pi"
+sync
 ok "Plugin in $ZIEL"
 
 schritt "Mit Print Tuner koppeln"
@@ -135,3 +144,5 @@ schritt "Erste Übertragung"
 (cd "$ZIEL" && venv/bin/python -m print_tuner_pi einmal) || echo "⚠️ Erste Übertragung nicht geklappt – der Dienst versucht es weiter"
 
 ok "Fertig. Mainsail neu laden – im Menü steht jetzt „Print Tuner“."
+exit 0
+}

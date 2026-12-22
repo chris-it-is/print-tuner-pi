@@ -4,12 +4,16 @@ Print Tuner sagt in der Antwort auf /stand, ab wann es Aufträge braucht („his
 das Plugin schickt beim nächsten Lebenszeichen bis zu MAX_AUFTRAEGE Aufträge ab dort, älteste zuerst. So holt ein
 neu gekoppelter Drucker die ganze Historie in Etappen nach. Mitgeschickt werden nur die Felder, die Print Tuner nutzt
 (keine Vorschaubilder, kein Benutzername).
+
+Ab 1.27.0 kommen die letzten Aufträge nach Moonrakers Nummer dazu: Ging die Uhr am Pi beim Start eines Drucks nach (kein Netz
+nach dem Einschalten), liegt sein Start vor „historie_seit“ und er käme sonst nie an.
 """
 from __future__ import annotations
 
 import urllib.parse
 
 MAX_AUFTRAEGE = 50
+LETZTE = 5
 META = ("filament_type", "filament_name", "filament_weights", "filament_weight_total", "filament_total", "referenced_tools",
         "nozzle_diameter", "layer_height", "estimated_time", "slicer", "slicer_version")
 
@@ -31,7 +35,19 @@ def kuerzen(job: dict) -> dict:
     return out
 
 
-def lesen(get, seit: float) -> list[dict]:
-    q = urllib.parse.urlencode({"since": max(0.0, float(seit)), "order": "asc", "limit": MAX_AUFTRAEGE})
-    jobs = _r(get(f"/server/history/list?{q}")).get("jobs") or []
-    return [kuerzen(j) for j in jobs if isinstance(j, dict) and j.get("job_id")]
+def _holen(get, **frage) -> list[dict]:
+    jobs = _r(get(f"/server/history/list?{urllib.parse.urlencode(frage)}")).get("jobs") or []
+    return [j for j in jobs if isinstance(j, dict) and j.get("job_id")]
+
+
+def kennung(job: dict) -> tuple:
+    return job.get("job_id"), job.get("start_time"), job.get("status"), job.get("end_time")
+
+
+def lesen(get, seit: float, bekannt=()) -> list[dict]:
+    """Aufträge ab seit. bekannt: Kennungen der letzten Aufträge, die Print Tuner schon hat (sie kommen nicht noch einmal)."""
+    jobs = _holen(get, since=max(0.0, float(seit)), order="asc", limit=MAX_AUFTRAEGE)
+    if len(jobs) < MAX_AUFTRAEGE:   # erst wenn der Rückstand aufgeholt ist, sonst übersprängen sie, was dazwischen liegt
+        da = {j["job_id"] for j in jobs}
+        jobs += [j for j in reversed(_holen(get, order="desc", limit=LETZTE)) if j["job_id"] not in da and kennung(j) not in bekannt]
+    return [kuerzen(j) for j in jobs]

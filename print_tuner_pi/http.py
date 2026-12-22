@@ -1,12 +1,18 @@
 """Kleiner HTTP-Helfer (nur Standardbibliothek) für Print Tuner und Moonraker."""
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
 
 
 MAX_ANFRAGE = 4 * 1024 * 1024 - 64 * 1024  # Grenze des Servers (4 MB) mit Luft
+
+
+class HalbeAntwort(ConnectionError):
+    """Die Verbindung riss mitten in der Antwort ab, oder es antwortete etwas anderes (Anmeldeseite eines Routers). Ein OSError
+    wie jeder andere Netzfehler: warten und noch einmal. Vorher beendete sich das Plugin daran."""
 
 
 class HttpFehler(Exception):
@@ -36,4 +42,9 @@ def anfrage(url: str, daten: dict | None = None, token: str | None = None, timeo
         except Exception:
             detail = e.reason
         raise HttpFehler(e.code, str(detail)) from None
-    return inhalt if roh else json.loads(inhalt or b"null")
+    except http.client.HTTPException as e:
+        raise HalbeAntwort(f"Antwort unvollständig ({type(e).__name__})") from None
+    try:
+        return inhalt if roh else json.loads(inhalt or b"null")
+    except ValueError:
+        raise HalbeAntwort("Antwort ist kein JSON") from None

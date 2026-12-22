@@ -23,7 +23,7 @@ _SICHERUNG = re.compile(r"(^|/)printer-\d{8}_\d{6}\.cfg$")
 _INCLUDE = re.compile(r"^\[include[ \t]+([^\]\n]+?)[ \t]*\]", re.M)
 # [save_variables] filename: ~/printer_data/config/variables.cfg – Klipper liest diese Datei selbst (beim ProForge 5
 # stehen dort die Offsets und Dock-Positionen der Print Heads)
-_SAVE_VARIABLES = re.compile(r"^\[save_variables\][^\[]*?^filename[ \t]*[:=][ \t]*([^\s#;]+)", re.M | re.S)
+_SAVE_VARIABLES = re.compile(r"^\[save_variables\][^\[]*?^[ \t]*filename[ \t]*[:=][ \t]*([^\s#;]+)", re.M | re.S)
 
 
 def senden(pfad: str, groesse: int) -> bool:

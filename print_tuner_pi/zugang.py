@@ -26,4 +26,6 @@ def schreiben(daten: dict) -> None:
     os.fchmod(fd, 0o600)  # falls eine alte .tmp-Datei mit anderen Rechten existierte
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(daten, f)
+        f.flush()
+        os.fsync(f.fileno())   # ab 1.27.0: nach einem Stromausfall sonst leer, und das Plugin müsste neu gekoppelt werden
     os.replace(tmp, p)

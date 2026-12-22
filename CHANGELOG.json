@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.27.0",
+    "app": "0.9.0",
+    "titel": "Kein Druck geht verloren",
+    "items": [
+      "Drucke kommen auch dann in Print Tuner an, wenn die Uhr am Pi beim Start nachging (nach dem Einschalten noch kein Netz)",
+      "Findet die Datei mit den gespeicherten Offsets auch, wenn die Zeile filename in [save_variables] eingerückt ist",
+      "Kennt Moonraker eine Version nicht (Pi ohne Internet), steht in Print Tuner kein Update auf „?“ mehr",
+      "Reißt die Verbindung mitten in einer Antwort ab, wartet das Plugin und versucht es noch einmal; vorher beendete es sich und fing von vorn an",
+      "Die Zugangsdaten überstehen einen Stromausfall direkt nach dem Koppeln",
+      "Bricht das Laden eines Plugin-Updates oder der Installation ab, bleibt die alte Fassung vollständig; vor dem Tausch liegt die neue fertig auf der SD-Karte",
+      "Steht Klipper mit einem Fehler, schickt das Plugin Klippers Meldung mit, zum Beispiel welche Platine nicht antwortet",
+      "Steckt eine kopierte SD-Karte in einem zweiten Gerät, warnt Print Tuner, statt beide Drucker zu vermischen"
+    ]
+  },
+  {
     "version": "1.26.0",
     "app": "0.8.98",
     "titel": "Update-Eintrag automatisch",

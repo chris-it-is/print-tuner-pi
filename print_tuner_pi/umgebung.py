@@ -29,6 +29,11 @@ def _t(wert, laenge: int) -> str:
     return str(wert if wert is not None else "")[:laenge]
 
 
+def _version(wert) -> str:
+    """Moonraker schreibt „?“, wenn es eine Version nicht kennt (Pi ohne Internet): Das ist keine Version."""
+    return "" if wert == "?" else _t(wert, 60)
+
+
 def module(home: Path | None = None) -> list[dict]:
     """Verknüpfte (= nachinstallierte) Module: [{ort: klipper|moonraker, name, ziel}] – ziel ist der Ordner des Projekts."""
     home = home or Path.home()
@@ -95,7 +100,7 @@ def lesen(get, home: Path | None = None) -> dict:
             if not name or name == "system" or not isinstance(e, dict):
                 continue
             eintrag = {"name": _t(name, 60), "typ": _t(e.get("configured_type"), 20),
-                       "version": _t(e.get("version"), 60), "neu": _t(e.get("remote_version"), 60)}
+                       "version": _version(e.get("version")), "neu": _version(e.get("remote_version"))}
             # ab 1.23.0: ob Moonraker den Eintrag für gültig hält (Print Tuner zeigt damit, ob Mainsail das Plugin
             # aktualisieren kann) – nur true/false, keine Warnungstexte
             if isinstance(e.get("is_valid"), bool):
@@ -103,7 +108,7 @@ def lesen(get, home: Path | None = None) -> dict:
             # ab 1.19.0: wie viele Commits ein Update bringt und das Datum des ältesten davon (Print Tuner ordnet damit
             # die Klipper-Änderungen ein: was kommt mit dem Update). Nur Zahl und Datum, keine Commit-Texte.
             hinter = e.get("commits_behind_count")
-            if isinstance(hinter, int) and not isinstance(hinter, bool) and hinter >= 0:
+            if isinstance(hinter, int) and not isinstance(hinter, bool) and hinter >= 0 and e.get("remote_version") != "?":
                 eintrag["hinter"] = hinter
                 daten = [int(c["date"]) for c in e.get("commits_behind") or []
                          if isinstance(c, dict) and str(c.get("date", "")).isdigit()]
