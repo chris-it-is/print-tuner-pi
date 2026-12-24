@@ -76,4 +76,12 @@ def geraete(get) -> dict:
 
 
 def lesen(get, post) -> dict:
-    return {"mcus": mcus(get, post), **geraete(get)}
+    """Ab 1.30.0 kommen die Geräte am USB auch dann, wenn Klipper gerade nicht antwortet: Eine Platine, die im Bootloader auf
+    Klipper wartet, sieht Print Tuner nur dort."""
+    g = geraete(get)
+    try:
+        return {"mcus": mcus(get, post), **g}
+    except Exception:  # noqa: BLE001 – Klipper gerade nicht bereit
+        if not (g["usb"] or g["seriell"]):      # dann fehlt Moonraker selbst: beim nächsten Mal
+            raise
+        return {"mcus": [], **g}

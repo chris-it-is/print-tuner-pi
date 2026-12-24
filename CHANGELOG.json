@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.30.0",
+    "app": "0.9.26",
+    "titel": "Platinen im Bootloader sehen",
+    "items": [
+      "Meldet die Geräte am USB auch dann, wenn Klipper gerade nicht läuft. So merkt Print Tuner, dass eine Platine nach dem Wechsel zu Katapult auf Klipper wartet"
+    ]
+  },
+  {
     "version": "1.29.0",
     "app": "0.9.24",
     "titel": "Klipper neu starten",
