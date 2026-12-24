@@ -36,7 +36,7 @@ from pathlib import Path
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, gcode, historie, kamera, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -263,7 +263,17 @@ class Agent:
         if not inhalt:
             log.warning("Keine printer.cfg im Config-Ordner gefunden")
             return None
-        r = self.pt("/config", {"dateien": inhalt, "haupt": haupt, "anlass": anlass, "geraet": geraet()})
+        daten = {"dateien": inhalt, "haupt": haupt, "anlass": anlass, "geraet": geraet()}
+        geladen = klipper_neustart.geladen(self.mr_get)   # ab 1.29.0: womit Klipper läuft, damit auffällt, wenn ein Neustart fehlt
+        if geladen:
+            daten["geladen"] = geladen
+        try:
+            r = self.pt("/config", daten)
+        except HttpFehler as e:
+            if not geladen or e.status not in (413, 422):
+                raise
+            del daten["geladen"]   # zu groß oder ungewohnt: die Config selbst soll trotzdem ankommen
+            r = self.pt("/config", daten)
         self.gesendet += 1
         log.info("Config gesendet (%s): %s", anlass, "neuer Stand gespeichert" if r.get("gespeichert") else "unverändert")
         return r
@@ -304,6 +314,31 @@ class Agent:
         erg["text"] = erg["text"][:600]
         self.pt(f"/mainsail-auftrag/{int(auftrag['id'])}", erg)
         log.info("Update-Eintrag in moonraker.conf: %s", erg["text"])
+        return erg
+
+    def klipper_starten(self) -> dict | None:
+        """Ab 1.29.0: den in Print Tuner bestätigten Neustart von Klipper ausführen (klipper_neustart.py) und das Ergebnis
+        melden. Danach gehen Config und klippy.log gleich an Print Tuner, damit dort der neue Stand steht."""
+        try:
+            auftrag = anfrage(self.z["server"].rstrip("/") + "/api/pi/v1/klipper-auftrag", token=self.z["token"])
+        except HttpFehler as e:
+            if e.status == 404:
+                return None
+            raise
+        erlaubt = bool((zugang.lesen() or {}).get("schreiben"))   # Freigabe jedes Mal frisch von der Platte
+        lesen = schreiben.lesen_ueber(self.mr_get)
+        try:
+            erg = klipper_neustart.ausfuehren(auftrag, self.mr_get, self.mr_post,
+                                              lambda a: schreiben.ausfuehren(self.mr, a, lesen, erlaubt), lesen, erlaubt, self._druckt)
+        except Exception as e:  # noqa: BLE001 – Print Tuner soll in jedem Fall ein Ergebnis bekommen
+            log.exception("Neustart von Klipper: unerwarteter Fehler")
+            erg = klipper_neustart.unerwartet(e)
+        erg["text"] = erg["text"][:600]
+        self.pt(f"/klipper-auftrag/{int(auftrag['id'])}", erg)
+        log.info("Neustart von Klipper: %s", erg["text"])
+        if erg["methode"]:
+            self._aenderung.set()
+            self.log_senden("neustart")
         return erg
 
     def log_lesen(self) -> bytes:
@@ -631,6 +666,9 @@ class Agent:
             if r.get("mainsail_auftrag"):   # ab 1.26.0
                 await self._einmal("Update-Eintrag", self.mainsail_eintragen)
                 self._jetzt.set()   # gleich neu melden: Print Tuner sieht dann, was Moonraker jetzt kennt
+            if r.get("klipper_auftrag"):   # ab 1.29.0
+                await self._einmal("Neustart von Klipper", self.klipper_starten)
+                self._jetzt.set()   # gleich neu melden: Print Tuner sieht dann, ob Klipper läuft
             if isinstance(r.get("gcode"), dict):
                 await asyncio.to_thread(self.gcode_senden, r["gcode"])
             self._aktuell = r.get("plugin_aktuell")

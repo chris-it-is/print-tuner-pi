@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.29.0",
+    "app": "0.9.24",
+    "titel": "Klipper neu starten",
+    "items": [
+      "Startet Klipper neu, wenn du das in Print Tuner bestätigst: nur mit der Freigabe „schreiben an“, nie während eines Drucks und nie, solange Klipper etwas ausführt",
+      "Startet nach dem Einrichten einer Erweiterung den ganzen Klipper-Dienst neu, weil Klipper neue Programmteile bei einem einfachen RESTART nicht lädt",
+      "Wartet danach, bis Klipper bereit ist, und meldet sonst Klippers eigene Fehlermeldung",
+      "Holt auf Wunsch die Dateien von vor einer Änderung aus der Sicherung zurück",
+      "Meldet, mit welcher Config Klipper gerade läuft, damit Print Tuner einen fehlenden Neustart bemerkt"
+    ]
+  },
+  {
     "version": "1.28.0",
     "app": "0.9.21",
     "titel": "Sichere Dateinamen",

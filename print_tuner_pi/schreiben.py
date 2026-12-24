@@ -9,7 +9,7 @@ Ablauf: Print Tuner meldet im Lebenszeichen `config_schreiben` (die der Nutzer i
 - legt vor dem Schreiben eine Sicherung in config/print_tuner_sicherung/<Zeit>/<Pfad> an,
 - schreibt über Moonrakers Datei-API und liest jede Datei zur Kontrolle zurück und
 - schreibt ganz oder gar nicht (ab 1.24.0): Scheitert eine Datei, bekommen alle wieder den alten Inhalt.
-Klipper startet es nicht neu – das macht der Nutzer (RESTART).
+Klipper startet es hier nicht neu: Das macht der Nutzer, oder ab 1.29.0 klipper_neustart.py nach eigener Bestätigung.
 """
 from __future__ import annotations
 
