@@ -31,6 +31,8 @@ def senden(pfad: str, groesse: int) -> bool:
         return False
     if pfad.startswith(".") or "/." in pfad:  # versteckte Ordner (.theme, .git)
         return False
+    if any(ord(c) < 32 or c in '"\\' for c in pfad):  # Steuerzeichen/Anführungszeichen: Einschleusung in den Upload-Kopf (Befund 411)
+        return False
     return not (_NIE.search(pfad) or _SICHERUNG.search(pfad))
 
 

@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.28.0",
+    "app": "0.9.21",
+    "titel": "Sichere Dateinamen",
+    "items": [
+      "Dateien mit ungewöhnlichen Zeichen im Namen (Anführungszeichen, Zeilenumbruch, Steuerzeichen) werden nicht mehr an Print Tuner geschickt"
+    ]
+  },
+  {
     "version": "1.27.0",
     "app": "0.9.0",
     "titel": "Kein Druck geht verloren",
