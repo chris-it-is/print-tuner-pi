@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.33.0",
+    "app": "0.9.36",
+    "titel": "Alte Sicherungen aufräumen",
+    "items": [
+      "Behält von den Sicherungen, die es vor jeder Änderung an der Config anlegt, die neuesten 20 und löscht ältere. Bisher blieb jede für immer liegen",
+      "Gelöscht wird erst, wenn eine Änderung geklappt hat und ihre eigene Sicherung daliegt. Eigene Ordner und Dateien in print_tuner_sicherung bleiben unberührt",
+      "Hält eine Antwort des Proxys während eines Updates von Print Tuner nicht mehr für eine Antwort der App. Nach einem 404 wartete das Plugin bisher fünf Minuten, jetzt zehn Sekunden, und was es senden wollte, geht nicht mehr verloren"
+    ]
+  },
+  {
     "version": "1.32.0",
     "app": "0.9.34",
     "titel": "Tests am Drucker starten",

@@ -39,7 +39,7 @@ from pathlib import Path
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, sicherung, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -180,6 +180,9 @@ class Agent:
     def mr_post(self, pfad: str, daten: dict):
         return self._mr(self.mr + pfad, daten, timeout=15)
 
+    def mr_loeschen(self, pfad: str):
+        return self._mr(self.mr + pfad, timeout=15, methode="DELETE")
+
     def info(self) -> dict:
         z = zugang.lesen() or self.z   # Freigaben frisch von der Platte: „schreiben an“ gilt ohne Neustart (ab 1.24.0)
         i = {"plugin_version": VERSION, "hostname": socket.gethostname(), "python": platform.python_version(),
@@ -219,11 +222,22 @@ class Agent:
 
     # ---------- Print Tuner ----------
 
+    def _server(self, pfad: str, daten: dict | None = None, **k) -> dict:
+        """Print Tuner fragen. Bei einem Update ist die App einige Sekunden weg, und der Proxy davor antwortet selbst, ohne JSON (gemessen: 502,
+        dann 421 oder 404). Das heißt „gleich noch einmal“ und nicht „gibt es nicht“ (ENDGUELTIG): Nach einem 404 wartete das Plugin bis
+        1.32.0 fünf Minuten mit der Sofort-Verbindung oder warf weg, was es gerade senden wollte."""
+        try:
+            return anfrage(self.z["server"].rstrip("/") + "/api/pi/v1" + pfad, daten, token=self.z["token"], **k)
+        except HttpFehler as e:
+            if e.fremd and e.status in (404, 405, 421):
+                raise HttpFehler(503, "Print Tuner ist gerade nicht da, vermutlich läuft ein Update") from None
+            raise
+
     def pt(self, pfad: str, daten: dict, timeout: float = 30) -> dict:
-        return anfrage(self.z["server"].rstrip("/") + "/api/pi/v1" + pfad, daten, token=self.z["token"], timeout=timeout)
+        return self._server(pfad, daten, timeout=timeout)
 
     def pt_get(self, pfad: str, timeout: float = 30) -> dict:
-        return anfrage(self.z["server"].rstrip("/") + "/api/pi/v1" + pfad, token=self.z["token"], timeout=timeout)
+        return self._server(pfad, timeout=timeout)
 
     def log_neu(self) -> tuple[str, bool]:
         """Neue Bytes von klippy.log seit dem letzten Aufruf (HTTP-Range über Moonraker). → (Text, neu begonnen)."""
@@ -313,7 +327,7 @@ class Agent:
     def config_schreiben(self) -> dict | None:
         """Bestätigte Config-Änderung holen, prüfen, sichern, schreiben und das Ergebnis melden (ab 1.12.0)."""
         try:
-            auftrag = anfrage(self.z["server"].rstrip("/") + "/api/pi/v1/config-auftrag", token=self.z["token"])
+            auftrag = self._server("/config-auftrag")
         except HttpFehler as e:
             if e.status == 404:
                 return None
@@ -323,6 +337,7 @@ class Agent:
         erg["text"] = erg["text"][:600]
         self.pt(f"/config-auftrag/{int(auftrag['id'])}", erg)
         log.info("Config-Änderung %s: %s", "geschrieben" if erg["ok"] else "nicht geschrieben", erg["text"])
+        sicherung.aufraeumen(self.mr_get, self.mr_loeschen, erg)   # ab 1.33.0, erst nach der Meldung: Das Ergebnis steht fest
         if erg["ok"]:
             self.config_senden("vorschlag")
         return erg
@@ -331,7 +346,7 @@ class Agent:
         """Ab 1.26.0: den in Print Tuner bestätigten Update-Eintrag in moonraker.conf setzen (moonraker_eintrag.py) und das
         Ergebnis melden. moonraker.conf selbst geht dabei nie an Print Tuner."""
         try:
-            auftrag = anfrage(self.z["server"].rstrip("/") + "/api/pi/v1/mainsail-auftrag", token=self.z["token"])
+            auftrag = self._server("/mainsail-auftrag")
         except HttpFehler as e:
             if e.status == 404:
                 return None
@@ -346,13 +361,14 @@ class Agent:
         erg["text"] = erg["text"][:600]
         self.pt(f"/mainsail-auftrag/{int(auftrag['id'])}", erg)
         log.info("Update-Eintrag in moonraker.conf: %s", erg["text"])
+        sicherung.aufraeumen(self.mr_get, self.mr_loeschen, erg)
         return erg
 
     def klipper_starten(self) -> dict | None:
         """Ab 1.29.0: den in Print Tuner bestätigten Neustart von Klipper ausführen (klipper_neustart.py) und das Ergebnis
         melden. Danach gehen Config und klippy.log gleich an Print Tuner, damit dort der neue Stand steht."""
         try:
-            auftrag = anfrage(self.z["server"].rstrip("/") + "/api/pi/v1/klipper-auftrag", token=self.z["token"])
+            auftrag = self._server("/klipper-auftrag")
         except HttpFehler as e:
             if e.status == 404:
                 return None
@@ -368,6 +384,7 @@ class Agent:
         erg["text"] = erg["text"][:600]
         self.pt(f"/klipper-auftrag/{int(auftrag['id'])}", erg)
         log.info("Neustart von Klipper: %s", erg["text"])
+        sicherung.aufraeumen(self.mr_get, self.mr_loeschen, erg)
         if erg["methode"]:
             self._aenderung.set()
             self.log_senden("neustart")
@@ -456,8 +473,7 @@ class Agent:
                 return None
             laden = lambda pfad, roh=False: anfrage(self.mr + pfad, timeout=180, roh=roh)   # noqa: E731 – große Dateien
             daten = {**gcode.packen(laden, name, f["groesse"]), "geaendert": f["geaendert"]}
-            r = anfrage(self.z["server"].rstrip("/") + "/api/pi/v1/gcode", daten, token=self.z["token"], timeout=300,
-                        grenze=gcode.MAX_GEPACKT + 64 * 1024)
+            r = self._server("/gcode", daten, timeout=300, grenze=gcode.MAX_GEPACKT + 64 * 1024)
             log.info("G-Code %s zur Analyse gesendet", name)
             return r
         except (ValueError, HttpFehler, OSError) as e:

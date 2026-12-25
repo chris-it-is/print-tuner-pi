@@ -16,13 +16,15 @@ class HalbeAntwort(ConnectionError):
 
 
 class HttpFehler(Exception):
-    def __init__(self, status: int, text: str):
+    """fremd (ab 1.33.0): Die Antwort ist kein JSON. Sie kommt dann nicht von Print Tuner oder Moonraker, sondern von dem, was davor steht."""
+    def __init__(self, status: int, text: str, fremd: bool = False):
         super().__init__(f"{status}: {text}")
-        self.status = status
+        self.status, self.fremd = status, fremd
 
 
 def anfrage(url: str, daten: dict | None = None, token: str | None = None, timeout: float = 30, roh: bool = False,
-            grenze: int = MAX_ANFRAGE):
+            grenze: int = MAX_ANFRAGE, methode: str | None = None):
+    """GET, mit daten POST; methode für alles andere (DELETE bei Moonraker, ab 1.33.0)."""
     kopf = {"User-Agent": "print-tuner-pi"}
     body = None
     if daten is not None:
@@ -32,17 +34,18 @@ def anfrage(url: str, daten: dict | None = None, token: str | None = None, timeo
         kopf["Content-Type"] = "application/json"
     if token:
         kopf["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, data=body, headers=kopf, method="POST" if body is not None else "GET")
+    req = urllib.request.Request(url, data=body, headers=kopf, method=methode or ("POST" if body is not None else "GET"))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             inhalt = r.read()
     except urllib.error.HTTPError as e:
+        fremd = False
         try:   # Print Tuner nennt den Grund unter „detail“, Moonraker unter „error.message“ (ab 1.32.0)
             antwort = json.loads(e.read())
             detail = antwort.get("detail") or (antwort.get("error") or {}).get("message") or ""
         except Exception:
-            detail = e.reason
-        raise HttpFehler(e.code, str(detail)) from None
+            detail, fremd = e.reason, True
+        raise HttpFehler(e.code, str(detail), fremd) from None
     except http.client.HTTPException as e:
         raise HalbeAntwort(f"Antwort unvollständig ({type(e).__name__})") from None
     try:
