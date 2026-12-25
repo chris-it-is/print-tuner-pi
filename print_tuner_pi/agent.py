@@ -40,7 +40,7 @@ from pathlib import Path
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, selbst_update, shaketune, shaper, sicherung, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, schwingung, selbst_update, shaketune, shaper, sicherung, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -393,7 +393,8 @@ class Agent:
             lauf = self._test = druckertest.Lauf(
                 auftrag, self.mr_get, self.mr_post,
                 lambda gcode, grenze: self._mr(self.mr + "/printer/gcode/script", {"script": gcode}, timeout=grenze + 30),
-                lambda stand: self.pt(adresse + "/live", stand, timeout=5), erlaubt, self._druckt)
+                lambda stand: self.pt(adresse + "/live", stand, timeout=5), erlaubt, self._druckt,
+                mitlesen=lambda chip, hz: schwingung.Mitleser(self.mr, chip, hz))
             log.info("Test %s %s beginnt", auftrag.get("test"), auftrag.get("ziel") or "")
             try:
                 erg = await asyncio.get_running_loop().run_in_executor(self._test_threads, lauf.ausfuehren)

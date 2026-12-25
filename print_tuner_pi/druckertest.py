@@ -11,6 +11,9 @@ von Mainsail kopieren. Jetzt startet sie das Plugin und meldet jede Sekunde, was
   man ihn neu startet. Tests, die nichts bewegen, enden ohne ihn.
 - Was ein Test verstellt (Lüfter, LED), stellt er danach zurück. Bricht Klipper eine Messung ab, bleiben Beschleunigung und Input
   Shaper verstellt (resonance_tester.py); das meldet das Plugin, Abhilfe ist ein Neustart von Klipper.
+- „anregen“ (ab 1.36.0) lässt den Print Head mit einer festen Frequenz schwingen, während jemand nacheinander Teile anfasst. Darum nur mit kalten
+  Heizungen, zuerst die Fahrt zum Messpunkt und erst dann der Ton, in Stücken von STUECK_S: So endet er auf Wunsch von selbst, ohne Not-Aus, und
+  spätestens nach ANREGEN_S. Was der Sensor dabei misst, liest schwingung.py live mit.
 """
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ import time
 import urllib.parse
 from typing import NamedTuple
 
-from . import klipper_neustart
+from . import klipper_neustart, schwingung
 from .http import HttpFehler
 from .klipper_neustart import Abgelehnt
 
@@ -32,10 +35,18 @@ RECHNEN_S = 900       # Auswerten einer Messung auf einem langsamen Pi
 LUEFTER_S, LED_S = 5, 10
 ENDSTOPP_S = 180      # so lange zeigt der Endstop-Test, was die Schalter melden
 NOT_AUS_VERSUCHE = 5
+ANREGEN_S = 180       # so lange hält der Ton höchstens an
+STUECK_S = 8          # so lang ist ein Stück davon; erst danach kann er enden
+SPANNE_HZ = 0.25      # um so viel wandert die Frequenz je Stück nach oben und unten, ganz fest kann Klipper sie nicht halten
+KALT = 50             # °C; darüber fasst niemand den Drucker an
 
 _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\- ]{0,59}$")
 _MOTOR = re.compile(r"^(?:stepper_[a-z0-9_]{1,20}|extruder\d{0,2})$")
 _TREIBER = re.compile(r"^tmc\d{4} ")
+_ANREGEN = re.compile(r"^([xyab]) (\d{2,3}(?:\.\d)?)$")
+VON_HZ, BIS_HZ = 20, 200
+# Bei CoreXY zieht schräg nach hinten rechts nur Riemen B (stepper_x), schräg nach vorn rechts nur Riemen A (stepper_y), wie bei Shake&Tune
+RICHTUNG = {"x": "X", "y": "Y", "a": "1,-1", "b": "1,1"}
 _LAUFEND = re.compile(r"Testing frequency:? [\d.]+ Hz")   # eine Zeile je Hertz: nur für den Fortschritt, nicht fürs Ergebnis
 LIMITS = ("max_velocity", "max_accel", "minimum_cruise_ratio", "square_corner_velocity")
 
@@ -155,21 +166,52 @@ def _endstopps(ziel: str, einst: dict, get) -> Plan:
     return Plan(())   # fragt nur die Schalter ab, siehe Lauf._schalter
 
 
+def _warm(get) -> tuple[str, float] | None:
+    """Die erste Heizung, die noch heiß ist oder gerade heizt: (Abschnitt, °C)."""
+    namen = _objekt(get, "heaters").get("available_heaters")
+    for n in namen if isinstance(namen, list) else ():
+        o = _objekt(get, str(n))
+        if _zahl(o.get("target"), 0) > 0 or _zahl(o.get("temperature"), 0) >= KALT:
+            return str(n), round(_zahl(o.get("temperature"), 0))
+    return None
+
+
+def anregen_gcode(ziel: str, einst: dict, dauer: float) -> str:
+    """Klippers eigener Befehl zum Schwingen, ohne die langsame Fahrt hin und her (SWEEPING_PERIOD, vor Klipper 0.13 unbekannt und dann ohne Wirkung).
+    raw_data spart die Auswertung danach; mit immer demselben Namen überschreibt jedes Stück die Datei des vorigen."""
+    achse, hz = _ANREGEN.match(ziel).groups()
+    punkte = (einst.get("resonance_tester") or {}).get("probe_points")
+    punkt = f" POINT={','.join(f'{float(x):g}' for x in punkte[0])}" if isinstance(punkte, list) and punkte else ""
+    return (f"TEST_RESONANCES AXIS={RICHTUNG[achse]} FREQ_START={float(hz) - SPANNE_HZ:g} FREQ_END={float(hz) + SPANNE_HZ:g} HZ_PER_SEC={2 * SPANNE_HZ / dauer:g} "
+            f"SWEEPING_PERIOD=0{punkt} OUTPUT=raw_data NAME=print_tuner")
+
+
+def _anregen(ziel: str, einst: dict, get) -> Plan:
+    if "resonance_tester" not in einst:
+        raise _fehlt("resonance_tester")
+    m = _ANREGEN.match(ziel)
+    if not m or not VON_HZ <= float(m[2]) <= BIS_HZ or m[1] in "ab" and (einst.get("printer") or {}).get("kinematics") not in ("corexy", "limited_corexy"):
+        raise Abgelehnt("unbekannt", "Diese Schwingung kennt das Plugin nicht")
+    # Das erste Stück ist ganz kurz, es bringt den Kopf zum Messpunkt. Den Ton danach fährt Lauf._schwingen
+    return Plan((Schritt("hin", anregen_gcode(ziel, einst, 2 * SPANNE_HZ / 2), 90),), homing=True)
+
+
 TESTS = {"shaper": _shaper, "shaketune_shaper": _shaketune("AXES_SHAPER_CALIBRATION"), "shaketune_riemen": _shaketune("COMPARE_BELTS_RESPONSES"),
-         "autotune": _autotune, "timelapse": _timelapse, "led": _led, "endstopps": _endstopps, "motor": _motor, "luefter": _luefter}
+         "autotune": _autotune, "timelapse": _timelapse, "led": _led, "endstopps": _endstopps, "motor": _motor, "luefter": _luefter, "anregen": _anregen}
 
 
 class Lauf:
     """Ein Test von der Prüfung bis zum Ergebnis. ausfuehren() läuft in einem eigenen Thread, zeilen(), ereignis() und halten() rufen
     die anderen Schleifen des Plugins."""
 
-    def __init__(self, auftrag: dict, get, post, skript, melden, erlaubt: bool, druckt, schlafen=None, uhr=None):
+    def __init__(self, auftrag: dict, get, post, skript, melden, erlaubt: bool, druckt, schlafen=None, uhr=None, mitlesen=None):
         """skript(gcode, grenze) führt G-Code aus und kehrt zurück, wenn Klipper fertig ist. melden(stand) schickt den Zwischenstand
-        an Print Tuner und bringt die Antwort: {halt, beenden}."""
+        an Print Tuner und bringt die Antwort: {halt, beenden}. mitlesen(chip, hz) liest den Beschleunigungssensor live mit (schwingung.Mitleser)."""
         self.id = int(auftrag["id"])
         self.auftrag, self.get, self.post, self.skript, self._senden = auftrag, get, post, skript, melden
         self.erlaubt, self.druckt = erlaubt, druckt
         self.schlafen, self.uhr = schlafen or time.sleep, uhr or time.monotonic
+        self.mitlesen, self._mitleser = mitlesen, None
         self.phase = "pruefen"
         self.daten: dict = {}
         self._sperre = threading.Lock()
@@ -222,8 +264,11 @@ class Lauf:
     def _melden(self) -> None:
         with self._sperre:
             neu, self._neu = self._neu, []
+        pegel = self._mitleser.pegel() if self._mitleser else None
+        if self._mitleser and self._mitleser.fehler:
+            self.daten["sensor"] = "fehlt"
         try:
-            r = self._senden({"zeilen": neu, "phase": self.phase, "daten": self.daten}) or {}
+            r = self._senden({"zeilen": neu, "phase": self.phase, "daten": {**self.daten, **({"pegel": pegel} if pegel else {})}}) or {}
         except (HttpFehler, OSError):   # Print Tuner gerade weg: der Test läuft weiter, die Zeilen kommen beim nächsten Mal mit
             with self._sperre:
                 self._neu = (neu + self._neu)[-MAX_ZEILEN:]
@@ -259,15 +304,26 @@ class Lauf:
         if not einst:
             raise Abgelehnt("moonraker", "Klipper nennt seine Config nicht")
         dock = str(self.auftrag.get("dock") or "")
-        if dock and _NAME.match(dock) and _objekt(self.get, f"gcode_button {dock}").get("state") == "PRESSED":
+        im_dock = bool(dock and _NAME.match(dock) and _objekt(self.get, f"gcode_button {dock}").get("state") == "PRESSED")
+        if im_dock and test != "anregen":
             raise Abgelehnt("kopf", "Der Print Head mit dem Sensor steckt im Dock")
-        return TESTS[test](ziel, einst, self.get)
+        plan = TESTS[test](ziel, einst, self.get)
+        if test == "anregen":     # das geht auch mit einem anderen Print Head, dann ohne Messwert
+            self._kalt()
+            self._einst = einst
+            self.daten.update(sensor="dock" if im_dock else "da", kopf=str(_objekt(self.get, "toolhead").get("extruder") or ""))
+        return plan
+
+    def _kalt(self) -> None:
+        if w := _warm(self.get):
+            self.daten["heiss"] = {"teil": w[0], "grad": w[1]}
+            raise Abgelehnt("heiss", f"{w[0]} hat {w[1]:.0f} °C oder heizt")
 
     def _limits(self) -> dict:
         t = _objekt(self.get, "toolhead")
         return {k: t[k] for k in LIMITS if isinstance(t.get(k), (int, float))}
 
-    def _schritt(self, s: Schritt, anhalten: bool = True) -> None:
+    def _schritt(self, s: Schritt, anhalten: bool = True, takt: float | None = None) -> None:
         """Einen Befehl ausführen und dabei jede Sekunde melden. anhalten=False: Zurückstellen, das läuft auch nach „Beenden“ ganz."""
         self.phase = s.phase
         fehler: list[Exception] = []
@@ -281,7 +337,7 @@ class Lauf:
         beginn = self.uhr()
         t.start()
         while True:
-            t.join(TAKT_S)
+            t.join(takt or TAKT_S)
             self._melden()
             self._angehalten()
             if not t.is_alive():
@@ -340,6 +396,29 @@ class Lauf:
                 return
             self.schlafen(TAKT_S)
 
+    def _schwingen(self) -> None:
+        """Der Ton in Stücken, bis jemand „Fertig“ sagt oder die Zeit um ist. Zweimal je Sekunde melden: Der Balken soll dem Anfassen folgen."""
+        ziel = str(self.auftrag["ziel"])
+        achse, hz = _ANREGEN.match(ziel).groups()
+        r = self._einst["resonance_tester"]
+        chip = str(r.get("accel_chip") or r.get(f"accel_chip_{'y' if achse == 'y' else 'x'}") or "")
+        if self.daten["sensor"] == "da":
+            if self.mitlesen and schwingung.endpunkt(chip):
+                self._mitleser = self.mitlesen(chip, float(hz))
+                self._mitleser.start()
+            else:
+                self.daten["sensor"] = "fehlt"
+        beginn = self.uhr()
+        try:
+            while not self._beenden.is_set() and self.uhr() - beginn < ANREGEN_S:
+                self._kalt()
+                self._schritt(Schritt("schwingen", anregen_gcode(ziel, self._einst, STUECK_S), STUECK_S + 60), takt=TAKT_S / 2)
+        finally:
+            self.daten["dauer"] = round(self.uhr() - beginn)
+            if self._mitleser:
+                self._mitleser.stopp()
+                self._mitleser = None
+
     def ausfuehren(self) -> dict:
         """→ {ok, grund, text, phase, zeilen, daten}; grund ist „“, wenn Klipper den Test ohne Fehler beendet hat. Ob das Ergebnis gut
         ist, beurteilt Print Tuner an den Zeilen."""
@@ -356,6 +435,8 @@ class Lauf:
                 self._schritt(s)
             if self.auftrag.get("test") == "endstopps":
                 self._schalter()
+            if self.auftrag.get("test") == "anregen":
+                self._schwingen()
             if self.auftrag.get("test") == "luefter":
                 o = _objekt(self.get, str(self.auftrag["ziel"]))
                 self.daten.update(speed=o.get("speed"), rpm=o.get("rpm"))

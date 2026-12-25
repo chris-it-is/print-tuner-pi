@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.36.0",
+    "app": "0.9.42",
+    "titel": "Eine Frequenz anregen",
+    "items": [
+      "Neuer Test „Eine Frequenz anregen“: Der Print Head schwingt mit einer festen Frequenz, bis du in Print Tuner fertig bist, höchstens drei Minuten. So findest du heraus, welches Teil brummt",
+      "Startet nur, wenn Nozzles und Bett unter 50 °C sind, denn dabei fasst du den Drucker an",
+      "Liest dabei den Beschleunigungssensor am Print Head live mit und meldet zweimal je Sekunde, wie stark er gerade schwingt",
+      "Endet ohne Not-Aus: Der Ton läuft in Stücken von acht Sekunden, nach dem laufenden ist Schluss"
+    ]
+  },
+  {
     "version": "1.35.0",
     "app": "0.9.41",
     "titel": "Ergebnisse von Shake&Tune",
