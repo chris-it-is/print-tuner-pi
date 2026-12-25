@@ -1,4 +1,5 @@
-"""Der laufende Dienst: Moonraker beobachten, Stand und Config an Print Tuner melden. Liest nur.
+"""Der laufende Dienst: Moonraker beobachten, Stand und Config an Print Tuner melden. Von selbst liest er nur; geschrieben, neu
+gestartet und getestet wird nur, was jemand in Print Tuner bestätigt und auf dem Pi freigegeben hat.
 
 - meldet sich bei Moonraker als „agent“ (server.connection.identify, Typ agent)
 - bei jeder Änderung im Config-Ordner (notify_filelist_changed, root „config“) nach kurzer Ruhe die Config senden
@@ -10,6 +11,7 @@
 - klippy.log (komprimiert, das Ende, mit dem Log vom Vortag) auf Anforderung und nach jedem Shutdown von Klipper
   (notify_klippy_shutdown); dazu das Ende von moonraker.log, das Kernel-Log (USB, CAN, Unterspannung) und den Zustand
   des Pi aus Moonraker (Drosselung, CPU-Temperatur)
+- ab 1.32.0: in Print Tuner bestätigte Tests am Drucker (druckertest.py), nur mit der Freigabe auf dem Pi („schreiben an“)
 - ab 1.20.0: Standbild der Kamera aus Moonrakers Webcam-Liste bei Druckende, Abbruch, Klipper-Fehler und auf Anfrage
   (kamera.py), nur wenn Print Tuner es für den Drucker eingeschaltet hat
 - bricht Moonraker weg, wird mit wachsender Pause neu verbunden; ist nur Print Tuner kurz weg (Update, zu viele
@@ -32,11 +34,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -152,6 +155,11 @@ class Agent:
         self._aktuell: str | None = None    # Plugin-Version, die Print Tuner mitbringt (für automatische Updates)
         self._mesh_offen: dict | None = None   # Mesh des letzten Drucks, das Print Tuner noch nicht hat
         self._abgebrochen: tuple = ((), "")    # ab 1.31.0: (Druck, Klippers Meldung) des letzten abgebrochenen Drucks
+        self._klippy_bereit: float | None = None     # ab 1.32.0: wann Klipper zuletzt bereit wurde (Moonraker meldet es)
+        self._test: druckertest.Lauf | None = None   # ab 1.32.0: der Test, der gerade am Drucker läuft
+        self._test_task: asyncio.Task | None = None
+        # Eigene Threads: Der Not-Aus darf nicht warten, bis eine lange Anfrage oder ein Upload einen frei macht
+        self._test_threads = ThreadPoolExecutor(2, thread_name_prefix="test")
 
     # ---------- Moonraker ----------
 
@@ -182,6 +190,8 @@ class Agent:
             i.update(moonraker_version=s.get("moonraker_version"), klippy_state=s.get("klippy_state"))
             p = self.mr_get("/printer/info")["result"]
             i["klipper_version"] = p.get("software_version")
+            if self._klippy_bereit is not None:   # ab 1.32.0: Print Tuner sieht damit auch einen schnellen RESTART in Mainsail
+                i["klippy_alter_s"] = int(time.monotonic() - self._klippy_bereit)
             if p.get("state") not in (None, "ready"):   # ab 1.27.0: warum Klipper steht, in seinen Worten
                 i["klippy_meldung"] = str(p.get("state_message") or "").strip()[:300]
         except Exception as e:  # Klipper aus o. ä. – trotzdem melden
@@ -209,8 +219,8 @@ class Agent:
 
     # ---------- Print Tuner ----------
 
-    def pt(self, pfad: str, daten: dict) -> dict:
-        return anfrage(self.z["server"].rstrip("/") + "/api/pi/v1" + pfad, daten, token=self.z["token"])
+    def pt(self, pfad: str, daten: dict, timeout: float = 30) -> dict:
+        return anfrage(self.z["server"].rstrip("/") + "/api/pi/v1" + pfad, daten, token=self.z["token"], timeout=timeout)
 
     def pt_get(self, pfad: str, timeout: float = 30) -> dict:
         return anfrage(self.z["server"].rstrip("/") + "/api/pi/v1" + pfad, token=self.z["token"], timeout=timeout)
@@ -262,7 +272,7 @@ class Agent:
             return False
         if time.monotonic() - getattr(self, "_update_versucht", -1e9) < 3600:
             return False
-        if self._druckt():
+        if self._druckt() or self._test_laeuft():
             return False   # ab 1.24.0: erst nach dem Druck, sonst gehen Mesh und Log dieses Drucks verloren
         self._update_versucht = time.monotonic()
         try:
@@ -362,6 +372,39 @@ class Agent:
             self._aenderung.set()
             self.log_senden("neustart")
         return erg
+
+    def _test_laeuft(self) -> bool:
+        return self._test_task is not None and not self._test_task.done()
+
+    async def _testen(self) -> None:
+        """Ab 1.32.0: den in Print Tuner bestätigten Test fahren (druckertest.py) und das Ergebnis melden. Läuft neben den Schleifen:
+        Reißt die Verbindung zu Moonraker ab, geht der Test weiter, und sein Ergebnis kommt an, sobald Print Tuner antwortet."""
+        try:
+            try:
+                auftrag = await asyncio.to_thread(self.pt_get, "/test-auftrag")
+            except HttpFehler as e:
+                if e.status == 404:   # zurückgezogen oder verfallen
+                    return
+                raise
+            erlaubt = bool((zugang.lesen() or {}).get("schreiben"))   # Freigabe jedes Mal frisch von der Platte
+            adresse = f"/test-auftrag/{int(auftrag['id'])}"
+            lauf = self._test = druckertest.Lauf(
+                auftrag, self.mr_get, self.mr_post,
+                lambda gcode, grenze: self._mr(self.mr + "/printer/gcode/script", {"script": gcode}, timeout=grenze + 30),
+                lambda stand: self.pt(adresse + "/live", stand, timeout=5), erlaubt, self._druckt)
+            log.info("Test %s %s beginnt", auftrag.get("test"), auftrag.get("ziel") or "")
+            try:
+                erg = await asyncio.get_running_loop().run_in_executor(self._test_threads, lauf.ausfuehren)
+            except Exception as e:  # noqa: BLE001 – Print Tuner soll in jedem Fall ein Ergebnis bekommen
+                log.exception("Test am Drucker: unerwarteter Fehler")
+                erg = druckertest.unerwartet(e)
+            log.info("Test %s: %s", auftrag.get("test"), erg["text"])
+            await self._nachsenden("Ergebnis des Tests", self.pt, adresse, erg)
+        except (HttpFehler, OSError, KeyError, TypeError, ValueError) as e:
+            log.warning("Test am Drucker: %s", e)
+        finally:
+            self._test = None
+            self._jetzt.set()   # gleich neu melden, dabei holt das Plugin auch nach, was solange warten musste
 
     def log_lesen(self) -> bytes:
         fehler: Exception | None = None
@@ -547,6 +590,7 @@ class Agent:
                     if item.get("root") == "config":
                         self._aenderung.set()
                 elif m.get("method") == "notify_klippy_ready":
+                    self._klippy_bereit = time.monotonic()
                     self._aenderung.set()  # nach Neustart von Klipper (z. B. SAVE_CONFIG) neu einlesen
                     self._jetzt.set()
                     await self._druckstatus_abonnieren(ws)   # Abos enden mit Klipper
@@ -555,7 +599,12 @@ class Agent:
                         self._jetzt.set()  # ab 1.24.0: Pause und Fortsetzen sofort
                 elif m.get("method") == "notify_klippy_disconnected":
                     self._jetzt.set()      # ab 1.14.0: Klipper weg – sofort melden
+                elif m.get("method") == "notify_timelapse_event":
+                    if self._test:
+                        self._test.ereignis(m.get("params"))
                 elif m.get("method") == "notify_gcode_response":
+                    if self._test:   # ab 1.32.0: was Klipper zu dem Test sagt, den Print Tuner gestartet hat
+                        self._test.zeilen(m.get("params"))
                     fertig = self._shaper.zeilen(m.get("params"))
                     if fertig:
                         self._messungen = (self._messungen + fertig)[-shaper.MAX_WARTEND:]
@@ -689,14 +738,17 @@ class Agent:
                 await self._einmal("Config nicht gesendet", self.config_senden, "angefordert")
             if r.get("log_anfordern"):
                 await self._einmal("klippy.log nicht gesendet", self.log_senden, "angefordert")
-            if r.get("config_schreiben"):
-                await self._einmal("Config-Änderung", self.config_schreiben)
-            if r.get("mainsail_auftrag"):   # ab 1.26.0
-                await self._einmal("Update-Eintrag", self.mainsail_eintragen)
-                self._jetzt.set()   # gleich neu melden: Print Tuner sieht dann, was Moonraker jetzt kennt
-            if r.get("klipper_auftrag"):   # ab 1.29.0
-                await self._einmal("Neustart von Klipper", self.klipper_starten)
-                self._jetzt.set()   # gleich neu melden: Print Tuner sieht dann, ob Klipper läuft
+            if not self._test_laeuft():   # sonst nach dem Test: Der holt am Ende ein neues Lebenszeichen und damit alles nach
+                if r.get("config_schreiben"):
+                    await self._einmal("Config-Änderung", self.config_schreiben)
+                if r.get("mainsail_auftrag"):   # ab 1.26.0
+                    await self._einmal("Update-Eintrag", self.mainsail_eintragen)
+                    self._jetzt.set()   # gleich neu melden: Print Tuner sieht dann, was Moonraker jetzt kennt
+                if r.get("klipper_auftrag"):   # ab 1.29.0
+                    await self._einmal("Neustart von Klipper", self.klipper_starten)
+                    self._jetzt.set()   # gleich neu melden: Print Tuner sieht dann, ob Klipper läuft
+                if r.get("test_auftrag"):   # ab 1.32.0
+                    self._test_task = asyncio.ensure_future(self._testen())
             if isinstance(r.get("gcode"), dict):
                 await asyncio.to_thread(self.gcode_senden, r["gcode"])
             self._aktuell = r.get("plugin_aktuell")
@@ -728,6 +780,8 @@ class Agent:
                 self._jetzt.set()
             if r.get("log_live"):
                 self._live_an.set()
+            if r.get("test_halt") and self._test:   # ab 1.32.0: Not-Aus, ohne auf das nächste Lebenszeichen zu warten
+                self._test_threads.submit(self._test.halten, int(r["test_halt"]))
             if r.get("etwas"):
                 self._jetzt.set()
 

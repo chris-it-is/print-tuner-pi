@@ -4,7 +4,8 @@
   laufen                             Dienst (systemd)
   einmal                             Stand und Config einmal senden (Test nach der Installation)
   menue --config DIR [--entfernen]   Eintrag im Mainsail-Menü anlegen oder entfernen
-  schreiben an|aus|zeigen            Config-Änderungen, die du in Print Tuner bestätigst, schreiben lassen (Freigabe nur hier)
+  schreiben an|aus|zeigen            ausführen lassen, was du in Print Tuner bestätigst: Config ändern, Klipper neu starten,
+                                     Tests am Drucker (Freigabe nur hier)
   aktualisieren an|aus|zeigen|jetzt  automatische Updates von Print Tuner erlauben (Freigabe nur hier) bzw. jetzt prüfen
 """
 from __future__ import annotations
@@ -70,7 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.wahl != "zeigen":
             z["schreiben"] = a.wahl == "an"
             zugang.schreiben(z)
-        print("✓ Config-Änderungen aus Print Tuner:", "erlaubt (mit Sicherung vorher)" if z.get("schreiben") else "nicht erlaubt")
+        print("✓ Was du in Print Tuner bestätigst (Config ändern, Klipper neu starten, Tests am Drucker):",
+              "erlaubt" if z.get("schreiben") else "nicht erlaubt")
         return 0
     if a.befehl == "aktualisieren":
         z = zugang.lesen()

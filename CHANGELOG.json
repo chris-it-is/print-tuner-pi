@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.32.0",
+    "app": "0.9.34",
+    "titel": "Tests am Drucker starten",
+    "items": [
+      "Startet Tests, die du in Print Tuner bestätigst: Input Shaper, Shake&Tune, Riemenvergleich, Motoren, Lüfter, Endstopps, LED-Effekte, Motortreiber und ein Timelapse-Bild. Nur mit der Freigabe „schreiben an“, nie während eines Drucks",
+      "Print Tuner schickt nur, welcher Test und welches Teil. Welcher Befehl dann läuft, steht fest im Plugin, und keiner schaltet eine Heizung ein",
+      "Der Not-Aus aus Print Tuner geht sofort an Moonraker, an einem laufenden Befehl vorbei. Danach startet es Klipper auf deine Bestätigung wieder, aber nur, wenn wirklich jemand den Not-Aus gedrückt hat",
+      "Schickt während eines Tests jede Sekunde mit, was Klipper dazu sagt, und stellt Lüfter und LEDs danach zurück",
+      "Meldet, seit wann Klipper läuft. Einen Neustart zwischen zwei Lebenszeichen bemerkte Print Tuner bisher nicht"
+    ]
+  },
+  {
     "version": "1.31.0",
     "app": "0.9.33",
     "titel": "Warum ein Druck abbrach",

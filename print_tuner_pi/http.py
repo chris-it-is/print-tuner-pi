@@ -37,8 +37,9 @@ def anfrage(url: str, daten: dict | None = None, token: str | None = None, timeo
         with urllib.request.urlopen(req, timeout=timeout) as r:
             inhalt = r.read()
     except urllib.error.HTTPError as e:
-        try:
-            detail = json.loads(e.read()).get("detail", "")
+        try:   # Print Tuner nennt den Grund unter „detail“, Moonraker unter „error.message“ (ab 1.32.0)
+            antwort = json.loads(e.read())
+            detail = antwort.get("detail") or (antwort.get("error") or {}).get("message") or ""
         except Exception:
             detail = e.reason
         raise HttpFehler(e.code, str(detail)) from None

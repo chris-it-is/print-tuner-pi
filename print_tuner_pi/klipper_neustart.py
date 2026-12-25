@@ -5,13 +5,15 @@ tippen. Hat er den Neustart in Print Tuner bestätigt, macht ihn das Plugin und 
 
 - nur mit der Freigabe auf dem Pi (`python -m print_tuner_pi schreiben an`), dieselbe wie fürs Schreiben der Config,
 - nie während eines Drucks, einer Pause oder solange Klipper etwas ausführt (Homing, Messung, Makro), nie während
-  Mainsail etwas aktualisiert und nie nach einem Not-Aus oder Shutdown (dort muss zuerst die Ursache weg),
+  Mainsail etwas aktualisiert und nie, wenn Klipper sich selbst abgeschaltet hat (dort muss zuerst die Ursache weg),
 - zwei Arten: RESTART liest nur die Config neu, der Python-Prozess von Klipper bleibt derselbe. Neue oder geänderte
   Module einer Erweiterung lädt erst ein Neustart des Dienstes. Deshalb startet das Plugin den Dienst neu, wenn Print
   Tuner es verlangt (dienst) oder Klipper gar nicht läuft (error, disconnected), sonst genügt RESTART,
 - danach wartet es, bis Klipper bereit ist oder sagt, was fehlt. Mehr als warten tut es nicht: Es sendet keinen G-Code,
 - aktion „zurueck“: vorher kommen Dateien aus einer Sicherung zurück, die das Plugin selbst angelegt hat – nur, wenn in
-  der Config noch genau das steht, was es damals geschrieben hat, und mit neuer Sicherung (schreiben.py).
+  der Config noch genau das steht, was es damals geschrieben hat, und mit neuer Sicherung (schreiben.py),
+- aktion „firmware“ (ab 1.32.0): FIRMWARE_RESTART, aber nur nach einem Not-Aus, den jemand in Print Tuner oder Mainsail
+  gedrückt hat. Alles andere, was Klipper abschaltet, bleibt so, bis die Ursache weg ist.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from .http import HttpFehler
 WARTEN_S = 90      # so lange darf Klipper für den Start brauchen (viele Platinen, langsamer Pi)
 RUHE_S = 3         # so lange gilt die alte Antwort noch nicht als Ergebnis des Neustarts
 MELDUNG_MAX = 300
+NOT_AUS = "webhooks request"   # Klippers Meldung nach Moonrakers Not-Aus: „Shutdown due to webhooks request“
 _SICHERUNG = re.compile(rf"^{schreiben.SICHERUNG}/\d{{8}}-\d{{6}}/(.+)$")
 _DIENST = re.compile(r"^klipper(?:[-_][A-Za-z0-9_-]{1,40})?$")
 
@@ -105,8 +108,8 @@ def _zurueck(auftrag: dict, lesen) -> dict:
     return {"dateien": out}
 
 
-def _neu_starten(get, post, dienst: bool) -> str:
-    """Neustart auslösen; → „dienst“ oder „restart“."""
+def _neu_starten(get, post, dienst: bool, firmware: bool = False) -> str:
+    """Neustart auslösen; → „dienst“, „restart“ oder „firmware“."""
     name = _dienst(get) if dienst else None
     if name:
         try:
@@ -117,13 +120,13 @@ def _neu_starten(get, post, dienst: bool) -> str:
         except OSError:
             return "dienst"   # nur die Antwort ging verloren
     try:
-        post("/printer/restart", {})
+        post("/printer/firmware_restart" if firmware else "/printer/restart", {})
     except HttpFehler as e:
         if e.status != 503:   # 503: Klipper war beim Antworten schon weg
             raise Abgelehnt("neustart", f"Moonraker hat den Neustart abgelehnt ({e.status})") from None
     except OSError:
         pass
-    return "restart"
+    return "firmware" if firmware else "restart"
 
 
 def _warten(get, schlafen, uhr) -> tuple[str, str]:
@@ -146,27 +149,30 @@ def ausfuehren(auftrag: dict, get, post, schreibe, lesen, erlaubt: bool, druckt,
     try:
         if not erlaubt:
             raise Abgelehnt("nicht_freigegeben", "Auf dem Pi ist das Schreiben nicht erlaubt")
-        if aktion not in ("neustart", "zurueck"):
+        if aktion not in ("neustart", "zurueck", "firmware"):
             raise Abgelehnt("unbekannt", "Diesen Auftrag kennt das Plugin noch nicht")
         if druckt():
             raise Abgelehnt("druckt", "Der Drucker druckt gerade")
-        if _beschaeftigt(get):
+        z, m = zustand(get)
+        if z != "shutdown" and _beschaeftigt(get):   # nach einem Not-Aus mitten im Befehl bleibt idle_timeout für immer auf „Printing“
             raise Abgelehnt("beschaeftigt", "Klipper führt gerade etwas aus")
         if _update_laeuft(get):
             raise Abgelehnt("update", "Mainsail aktualisiert gerade etwas")
-        z, m = zustand(get)
         aus.update(zustand=z, meldung=m if z != "ready" else "")
         if not z:
             raise Abgelehnt("moonraker", "Moonraker antwortet nicht")
-        if z == "shutdown":
+        if z == "shutdown" and not (aktion == "firmware" and NOT_AUS in m):
             raise Abgelehnt("shutdown", "Klipper hat sich abgeschaltet")
+        if z == "ready" and aktion == "firmware":   # inzwischen hat ihn jemand anders gestartet
+            return aus | {"ok": True, "text": "Klipper läuft schon wieder"}
         if aktion == "zurueck":
             r = schreibe(_zurueck(auftrag, lesen))
             aus["sicherung"] = r.get("sicherung") or []
             if not r.get("ok"):
                 raise Abgelehnt("schreiben", str(r.get("text") or ""))
             aus["geschrieben"] = True
-        aus["methode"] = _neu_starten(get, post, bool(auftrag.get("dienst")) or z in ("error", "disconnected"))
+        firmware = z == "shutdown"
+        aus["methode"] = _neu_starten(get, post, not firmware and (bool(auftrag.get("dienst")) or z in ("error", "disconnected")), firmware)
     except Abgelehnt as e:
         return aus | {"grund": e.grund, "text": str(e)}
     z, m = _warten(get, schlafen, uhr)
