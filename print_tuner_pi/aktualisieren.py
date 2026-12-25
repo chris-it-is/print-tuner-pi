@@ -5,18 +5,23 @@ nicht setzen, wie beim Schreiben der Config). Dann gilt:
 
 1. Print Tuner nennt im Lebenszeichen die Plugin-Version, die es mitbringt (plugin_aktuell).
 2. Ist sie neuer, startet der Dienst über Moonraker den Update-Dienst print-tuner-pi-update (steht in moonraker.asvc).
-   Der laufende Dienst selbst darf seine Dateien nicht ändern (systemd: ProtectHome=read-only).
+   Der laufende Dienst selbst darf seine Dateien nicht ändern (systemd: ProtectHome=read-only). Kann Moonraker den
+   Update-Dienst nicht starten, geht es ab 1.34.0 über seinen Update Manager (selbst_update.py).
 3. Der Update-Dienst (`aktualisieren jetzt`) lädt das Paket von dem Print Tuner, mit dem das Plugin gekoppelt ist,
    prüft Version und Inhalt, holt zuerst die Python-Pakete (pip mit Prüfsummen), probiert die neue Fassung aus und
    tauscht erst dann den Ordner print_tuner_pi. Geht etwas schief, läuft die alte Fassung unverändert weiter (ab 1.24.0).
-   Danach startet print-tuner-pi über Moonraker neu. Zugang, Freigaben und die Config bleiben unberührt.
-   Während eines Drucks passiert nichts.
+   Danach startet print-tuner-pi über Moonraker neu; klappt das nicht, bemerkt der laufende Dienst die neue Version und
+   startet sich selbst neu (ab 1.34.0). Zugang, Freigaben und die Config bleiben unberührt.
+   Während eines Drucks passiert nichts, und zwei Updates laufen nie nebeneinander (ab 1.34.0).
    Ab 1.23.0 kommt release_info.json mit (nur wenn der Server einen GitHub-Spiegel hat): Dann zeigt Mainsail die neue
    Version auch im Update Manager richtig an.
 """
 from __future__ import annotations
 
+import errno
+import fcntl
 import io
+import json
 import logging
 import os
 import re
@@ -25,17 +30,23 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import VERSION, zugang
-from .http import anfrage
+from .http import HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
 DIENST = "print-tuner-pi-update"
 HAUPTDIENST = "print-tuner-pi"
 MAX_PAKET = 8 * 1024 * 1024
+ERGEBNIS = "update_ergebnis.json"      # ab 1.34.0: was der Update-Dienst zuletzt gemeldet hat; der Hauptdienst liest es
+SPERRE = "update.sperre"
+SPERRE_S = 600                         # so lange wartet ein Update auf ein anderes (Python-Pakete auf einem langsamen Pi)
 ZIEL = Path(__file__).resolve().parent.parent      # ~/print-tuner-pi
 
 
@@ -72,12 +83,72 @@ def paket_pruefen(roh: bytes) -> tuple[tarfile.TarFile, str]:
     return tar, m.group(1)
 
 
-def _druckt(moonraker: str) -> bool:
+class StartetNicht(ValueError):
+    pass
+
+
+def auf_platte(ziel: Path = ZIEL) -> str | None:
+    """Die Version, die im Plugin-Ordner liegt (nicht die, die gerade läuft)."""
     try:
-        r = anfrage(moonraker + "/printer/objects/query?print_stats=state", timeout=10)
-        return r["result"]["status"].get("print_stats", {}).get("state") in ("printing", "paused")
+        m = re.search(r'^VERSION = "([^"]+)"', (ziel / "print_tuner_pi" / "__init__.py").read_text(encoding="utf-8"), re.M)
+    except (OSError, ValueError):
+        return None   # mitten im Tausch
+    return m.group(1) if m else None
+
+
+@contextmanager
+def _allein(ziel: Path):
+    """Nur ein Update zur Zeit: Der Update-Dienst und „Jetzt aktualisieren“ (per SSH) tauschen denselben Ordner."""
+    with open(ziel / SPERRE, "a", encoding="utf-8") as f:
+        ende = time.monotonic() + SPERRE_S
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= ende:
+                    raise ValueError("Ein anderes Update des Plugins läuft noch") from None
+                time.sleep(1)
+        yield
+
+
+def druckt(mr_get) -> bool:
+    try:
+        q = mr_get("/printer/objects/query?print_stats=state")["result"]["status"]
+        return q.get("print_stats", {}).get("state") in ("printing", "paused")
     except Exception:  # noqa: BLE001 – Klipper oder Moonraker aus: dann druckt er auch nicht
         return False
+
+
+def moonraker_aktualisiert(mr_get) -> bool:
+    """Moonrakers Update Manager installiert gerade etwas, vielleicht dieses Plugin: dann nicht denselben Ordner tauschen."""
+    try:
+        return bool(mr_get("/machine/update/status")["result"].get("busy"))
+    except Exception:  # noqa: BLE001 – kein Update Manager oder Moonraker aus
+        return False
+
+
+def fehler_art(e: Exception) -> str:
+    """Kürzel fürs Lebenszeichen (app/plugin_update.py kennt den Satz dazu)."""
+    if isinstance(e, subprocess.SubprocessError):
+        return "pakete"
+    if isinstance(e, StartetNicht):
+        return "startet_nicht"
+    if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+        return "platz"
+    if isinstance(e, ValueError):
+        return "paket"
+    if isinstance(e, (HttpFehler, urllib.error.URLError, ConnectionError, TimeoutError)):
+        return "netz"
+    return "unbekannt"
+
+
+def merken(ok: bool, art: str = "", ziel: Path = ZIEL) -> None:
+    """Ergebnis für den Hauptdienst ablegen: Er hat den Update-Dienst nur angestoßen und erführe sonst nie, dass es nicht ging."""
+    try:
+        (ziel / ERGEBNIS).write_text(json.dumps({"zeit": round(time.time(), 3), "ok": ok, "art": art}), encoding="utf-8")
+    except OSError as e:
+        log.debug("Ergebnis nicht abgelegt: %s", e)
 
 
 def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_starten: bool = True) -> str:
@@ -86,16 +157,27 @@ def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_start
         return "Automatische Updates sind nicht freigegeben (aktualisieren an)"
     if not z.get("server"):
         return "Nicht gekoppelt"
-    if neu_starten and _druckt(moonraker):
-        return "Gerade läuft ein Druck, das Update kommt danach"
-    with urllib.request.urlopen(urllib.request.Request(z["server"].rstrip("/") + "/api/pi/v1/paket.tar.gz",
+    if neu_starten:
+        def mr_get(pfad: str):
+            return anfrage(moonraker + pfad, timeout=10)
+        if druckt(mr_get):
+            return "Gerade läuft ein Druck, das Update kommt danach"
+        if moonraker_aktualisiert(mr_get):
+            return "Moonraker aktualisiert gerade selbst etwas, das Update des Plugins kommt danach"
+    with _allein(ziel):
+        return _holen_und_tauschen(z["server"], moonraker, ziel, neu_starten)
+
+
+def _holen_und_tauschen(server: str, moonraker: str, ziel: Path, neu_starten: bool) -> str:
+    vorher = auf_platte(ziel) or VERSION   # nicht VERSION: Ein anderes Update kann gerade erst fertig geworden sein
+    with urllib.request.urlopen(urllib.request.Request(server.rstrip("/") + "/api/pi/v1/paket.tar.gz",
                                                        headers={"User-Agent": "print-tuner-pi"}), timeout=60) as r:
         roh = r.read(MAX_PAKET + 1)
     if len(roh) > MAX_PAKET:
         raise ValueError("Paket zu groß")
     tar, version = paket_pruefen(roh)
-    if not neuer(version, VERSION):
-        return f"Schon aktuell ({VERSION})"
+    if not neuer(version, vorher):
+        return f"Schon aktuell ({vorher})"
     with tempfile.TemporaryDirectory() as tmp:
         tar.extractall(tmp, filter="data") if sys.version_info >= (3, 12) else tar.extractall(tmp)  # noqa: S202 – geprüft
         quelle = Path(tmp) / "print-tuner-pi"
@@ -108,8 +190,8 @@ def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_start
         probe = subprocess.run([sys.executable, "-B", "-c", "import print_tuner_pi.agent as a; a.Agent"], cwd=quelle, capture_output=True,
                                text=True, timeout=60, env={**os.environ, "PYTHONPATH": str(quelle)}, check=False)
         if probe.returncode:
-            raise ValueError(f"Version {version} startet nicht ({(probe.stderr.strip().splitlines() or ['ohne Meldung'])[-1][:200]}), "
-                             f"{VERSION} läuft weiter")
+            raise StartetNicht(f"Version {version} startet nicht ({(probe.stderr.strip().splitlines() or ['ohne Meldung'])[-1][:200]}), "
+                               f"{vorher} läuft weiter")
         ersatz, alt = ziel / "print_tuner_pi.neu", ziel / "print_tuner_pi.alt"
         for ordner in (ersatz, alt):
             shutil.rmtree(ordner, ignore_errors=True)
@@ -129,6 +211,11 @@ def jetzt(moonraker: str = "http://127.0.0.1:7125", ziel: Path = ZIEL, neu_start
             if (quelle / name).exists():
                 shutil.copy2(quelle / name, ziel / name)
         os.sync()
+    fertig = f"Aktualisiert: {vorher} → {version}"
     if neu_starten:
-        anfrage(moonraker + f"/machine/services/restart?service={HAUPTDIENST}", {}, timeout=30)
-    return f"Aktualisiert: {VERSION} → {version}"
+        try:
+            anfrage(moonraker + f"/machine/services/restart?service={HAUPTDIENST}", {}, timeout=30)
+        except (HttpFehler, OSError) as e:   # ab 1.34.0 kein Fehlschlag: Die neue Fassung liegt da, der Hauptdienst startet sich selbst neu
+            log.warning("Neustart über Moonraker nicht möglich (%s)", e)
+            fertig += ". Das Plugin startet sich in den nächsten Minuten selbst neu"
+    return fertig

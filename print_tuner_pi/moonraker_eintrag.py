@@ -209,6 +209,18 @@ def stand(get, ordner: Path | None = None) -> dict:
     return out
 
 
+def geladen_passt(get, repo: str, ordner: Path) -> bool:
+    """Ab 1.34.0: Benutzt Moonraker den Abschnitt so, wie ihn die Vorlage vorsieht, und für diesen Ordner? Es zählt, was Moonraker
+    geladen hat, nicht was inzwischen in der Datei steht: Ohne persistent_files löscht ein Update die Python-Umgebung."""
+    orig = _config(get).get("orig")
+    if not isinstance(orig, dict) or not orig:
+        return stand(get, ordner)["stand"] == "gleich"   # sehr altes Moonraker nennt den geladenen Stand nicht
+    a = orig.get(ABSCHNITT)
+    ist = {str(k).lower(): " ".join(str(v).split()) for k, v in a.items()} if isinstance(a, dict) else {}
+    soll = werte(block(repo))
+    return all(ist.get(k) == soll[k] for k in WICHTIG) and Path(soll["path"]).expanduser().resolve() == ordner.resolve()
+
+
 def neuer_text(text: str, repo: str) -> str | None:
     """moonraker.conf mit dem Eintrag: angehängt oder an der Stelle des alten. None: steht schon richtig da."""
     b = bereiche(text)

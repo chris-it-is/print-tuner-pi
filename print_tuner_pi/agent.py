@@ -39,7 +39,7 @@ from pathlib import Path
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, shaper, sicherung, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, selbst_update, shaper, sicherung, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -59,7 +59,6 @@ LIVE_MAX = 256 * 1024     # je Sendung höchstens so viel (sonst das Neueste)
 ENDE_BYTES = 512 * 1024   # ab 1.31.0: so viel vom Ende des Logs zeigt, warum ein Druck abbrach (Endablauf mit Fahrten, je Sekunde eine Zeile)
 NEU_S = 10         # ab 1.24.0: erste Pause, wenn Print Tuner gerade nicht antwortet (danach verdoppelt, höchstens 5 Minuten)
 ENDGUELTIG = (400, 404, 405, 409, 413, 415, 422)   # Antworten, bei denen dieselben Daten auch später nicht angenommen werden
-DRUCKT = ("printing", "paused")
 SOFORT_RUHE_S = 1  # mehrere Ereignisse kurz hintereinander = ein Lebenszeichen
 GRENZE_KLIPPY, GRENZE_MOONRAKER, GRENZE_KERNEL = 3 * 1024 * 1024, 300 * 1024, 300 * 1024   # zusammen unter 4 MB
 _ROTIERT = re.compile(r"^klippy\.log\.\d{4}-\d{2}-\d{2}$")
@@ -153,6 +152,7 @@ class Agent:
         self._live_an = asyncio.Event()     # Log-Ansicht in Print Tuner offen
         self._log_pos: int | None = None    # Live-Log: bis hierher gesendet
         self._aktuell: str | None = None    # Plugin-Version, die Print Tuner mitbringt (für automatische Updates)
+        self._update = selbst_update.SelbstUpdate()   # ab 1.34.0: zwei Wege, und der Grund, wenn keiner geht
         self._mesh_offen: dict | None = None   # Mesh des letzten Drucks, das Print Tuner noch nicht hat
         self._abgebrochen: tuple = ((), "")    # ab 1.31.0: (Druck, Klippers Meldung) des letzten abgebrochenen Drucks
         self._klippy_bereit: float | None = None     # ab 1.32.0: wann Klipper zuletzt bereit wurde (Moonraker meldet es)
@@ -177,8 +177,8 @@ class Agent:
     def mr_get(self, pfad: str, roh: bool = False):
         return self._mr(self.mr + pfad, timeout=15, roh=roh)
 
-    def mr_post(self, pfad: str, daten: dict):
-        return self._mr(self.mr + pfad, daten, timeout=15)
+    def mr_post(self, pfad: str, daten: dict, timeout: float = 15):
+        return self._mr(self.mr + pfad, daten, timeout=timeout)
 
     def mr_loeschen(self, pfad: str):
         return self._mr(self.mr + pfad, timeout=15, methode="DELETE")
@@ -187,7 +187,7 @@ class Agent:
         z = zugang.lesen() or self.z   # Freigaben frisch von der Platte: „schreiben an“ gilt ohne Neustart (ab 1.24.0)
         i = {"plugin_version": VERSION, "hostname": socket.gethostname(), "python": platform.python_version(),
              "schreiben_erlaubt": bool(z.get("schreiben")), "auto_update": bool(z.get("auto_update")),
-             "geraet": geraet()}
+             "geraet": geraet(), **self._update.info()}
         try:
             s = self.mr_get("/server/info")["result"]
             i.update(moonraker_version=s.get("moonraker_version"), klippy_state=s.get("klippy_state"))
@@ -279,30 +279,13 @@ class Agent:
         return ""
 
     def update_pruefen(self) -> bool:
-        """Automatisches Update (ab 1.14.0), nur mit Freigabe auf dem Pi (aktualisieren an): Print Tuner bringt eine
-        neuere Version mit → den Update-Dienst über Moonraker starten (er tauscht die Dateien und startet uns neu)."""
-        z = zugang.lesen() or {}
-        if not z.get("auto_update") or not aktualisieren.neuer(self._aktuell, VERSION):
-            return False
-        if time.monotonic() - getattr(self, "_update_versucht", -1e9) < 3600:
-            return False
-        if self._druckt() or self._test_laeuft():
-            return False   # ab 1.24.0: erst nach dem Druck, sonst gehen Mesh und Log dieses Drucks verloren
-        self._update_versucht = time.monotonic()
-        try:
-            self.mr_post("/machine/services/start?service=" + aktualisieren.DIENST, {})
-            log.info("Update auf %s angestoßen", self._aktuell)
-            return True
-        except Exception as e:  # noqa: BLE001 – ohne Update-Dienst (alte Installation): beim nächsten Mal
-            log.warning("Update-Dienst nicht startbar (%s) – einmal neu installieren", e)
-            return False
+        """Automatisches Update (ab 1.14.0), nur mit Freigabe auf dem Pi (aktualisieren an): Print Tuner bringt eine neuere Version
+        mit. Wie es angestoßen wird und was dem Nutzer gesagt wird, steht in selbst_update.py. → True: gleich noch einmal melden."""
+        return self._update.pruefen(self._aktuell, bool((zugang.lesen() or {}).get("auto_update")),
+                                    lambda: self._druckt() or self._test_laeuft(), self.mr_get, self.mr_post)
 
     def _druckt(self) -> bool:
-        try:
-            q = self.mr_get("/printer/objects/query?print_stats=state")["result"]["status"]
-            return q.get("print_stats", {}).get("state") in DRUCKT
-        except Exception:  # noqa: BLE001 – Klipper oder Moonraker aus: dann druckt er auch nicht
-            return False
+        return aktualisieren.druckt(self.mr_get)
 
     def config_senden(self, anlass: str) -> dict | None:
         inhalt, haupt = self.config_lesen()
@@ -596,6 +579,7 @@ class Agent:
                                                  "url": self.z["server"]}}))
             await self._druckstatus_abonnieren(ws)
             log.info("Bei Moonraker als Agent angemeldet")
+            self._update.weg_neu()
             async for nachricht in ws:
                 try:
                     m = json.loads(nachricht)
@@ -768,7 +752,8 @@ class Agent:
             if isinstance(r.get("gcode"), dict):
                 await asyncio.to_thread(self.gcode_senden, r["gcode"])
             self._aktuell = r.get("plugin_aktuell")
-            await asyncio.to_thread(self.update_pruefen)
+            if await asyncio.to_thread(self.update_pruefen):
+                self._jetzt.set()
             try:   # ab 1.14.0: früher, wenn etwas passiert (Ereignis von Moonraker oder Print Tuner will etwas)
                 await asyncio.wait_for(self._jetzt.wait(), int(r.get("intervall_s") or INTERVALL_S))
                 await asyncio.sleep(SOFORT_RUHE_S)

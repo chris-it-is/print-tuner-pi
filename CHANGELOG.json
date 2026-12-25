@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.34.0",
+    "app": "0.9.38",
+    "titel": "Updates kommen wirklich von selbst",
+    "items": [
+      "Holt sich neue Versionen jetzt wirklich selbst, wenn du das auf dem Pi freigegeben hast. Bisher lehnte Moonraker den Update-Dienst des Plugins ab, und das stand nur im Journal auf dem Pi",
+      "Geht der eigene Update-Dienst nicht, nimmt es den Eintrag in moonraker.conf, über den auch Mainsail aktualisiert, aber nur für sich selbst und nur für die Version, die dein Print Tuner mitbringt. In Mainsail geht dabei kurz das Update-Fenster auf",
+      "Klappt nach einem Update nur der Neustart nicht, startet es sich nach drei Minuten selbst neu. Bisher lief dann die alte Version weiter, bis der Pi das nächste Mal anging",
+      "Sagt Print Tuner, ob Updates auf diesem Pi von selbst gehen, und wenn nicht, woran es liegt",
+      "Zwei Updates laufen nie nebeneinander, auch nicht, wenn Mainsail gerade etwas aktualisiert",
+      "Kennt Moonraker das Plugin nach der Installation noch nicht, startet Moonraker am Ende einmal neu, nie während eines Drucks. Klipper läuft dabei weiter"
+    ]
+  },
+  {
     "version": "1.33.0",
     "app": "0.9.36",
     "titel": "Alte Sicherungen aufräumen",

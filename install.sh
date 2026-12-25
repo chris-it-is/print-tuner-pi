@@ -6,7 +6,8 @@
 #
 # Was passiert (jede Zeile „▶“ ist ein Schritt – Print Tuner zeigt sie später live an):
 #   Plugin nach ~/print-tuner-pi, eigene Python-Umgebung, mit Print Tuner koppeln (Token nur in ~/.config, nicht im
-#   Config-Ordner), systemd-Dienst print-tuner-pi, Eintrag in moonraker.asvc, Menüeintrag in Mainsail.
+#   Config-Ordner), systemd-Dienst print-tuner-pi, Eintrag in moonraker.asvc, Menüeintrag in Mainsail. Kennt Moonraker den
+#   Dienst noch nicht, startet er am Ende einmal neu (nie während eines Drucks, Klipper läuft weiter).
 #   Die Klipper-Config wird nur gelesen, nie geändert.
 # shellcheck disable=SC1111
 set -euo pipefail
@@ -84,6 +85,8 @@ sudo tee "/etc/systemd/system/$DIENST.service" >/dev/null <<EOF
 [Unit]
 Description=Print Tuner – Verbindung zu Klipper/Moonraker (nur lesend)
 After=network-online.target moonraker.service
+# ab Plugin 1.34.0: Nur weil er hier steht, lädt systemd den Update-Dienst. Moonraker startet keinen, den systemd nicht geladen hat
+Before=$DIENST-update.service
 Wants=network-online.target
 
 [Service]
@@ -142,6 +145,9 @@ schritt "Menüeintrag in Mainsail"
 
 schritt "Erste Übertragung"
 (cd "$ZIEL" && venv/bin/python -m print_tuner_pi einmal) || echo "⚠️ Erste Übertragung nicht geklappt – der Dienst versucht es weiter"
+
+schritt "Moonraker den Update-Dienst zeigen"
+(cd "$ZIEL" && venv/bin/python -m print_tuner_pi dienste) || true
 
 ok "Fertig. Mainsail neu laden – im Menü steht jetzt „Print Tuner“."
 exit 0
