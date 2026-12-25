@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.31.0",
+    "app": "0.9.33",
+    "titel": "Warum ein Druck abbrach",
+    "items": [
+      "Meldet, warum ein Druck abbrach, in Klippers eigenen Worten. Print Tuner macht daraus einen Satz und den nächsten Schritt",
+      "Das klappt auch, wenn Klipper den Druck nur „abgebrochen“ nennt, wie mit den üblichen Einstellungen von Mainsail und Fluidd: Dann sucht das Plugin die Fehlerzeile in klippy.log und der Konsole. Brichst du selbst ab, meldet es nichts"
+    ]
+  },
+  {
     "version": "1.30.0",
     "app": "0.9.26",
     "titel": "Platinen im Bootloader sehen",

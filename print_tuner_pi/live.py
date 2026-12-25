@@ -1,6 +1,7 @@
 """Live-Stand für die Übersicht (ab Plugin 1.8.0, App 0.7.51) – nur lesend über Moonraker.
 
-- Druck: Status, Datei, Dauer, Fortschritt, Filament (print_stats, virtual_sdcard, display_status)
+- Druck: Status, Datei, Dauer, Fortschritt, Filament (print_stats, virtual_sdcard, display_status); scheiterte er, ab 1.31.0 auch Klippers
+  Meldung dazu (print_stats message, nach einem Abbruch abbruch_grund)
 - Heizungen: jede Düse (extruder, extruder1 …), Bett, heater_generic – Ist, Soll, Leistung
 - Sensoren: temperature_sensor / temperature_fan – Ist
 - Feuchte (ab 1.18.0): bme280/htu21d/sht3x/aht10 melden `humidity` (Klipper Status_Reference); Name = Sensorname
@@ -10,13 +11,17 @@
 """
 from __future__ import annotations
 
+import re
 import urllib.parse
 
 MAX_OBJEKTE = 60
+MAX_MELDUNG = 1000      # Bei einer Abschaltung steht hinter dem Grund noch die Anleitung zum Neustart
 _HEIZ = ("extruder", "heater_bed", "heater_generic ")
 _SENSOR = ("temperature_sensor ", "temperature_fan ")
 _FEUCHTE = ("bme280 ", "htu21d ", "sht3x ", "aht10 ")
 _LUEFTER = ("heater_fan ", "controller_fan ", "fan_generic ", "temperature_fan ")
+_DRUCK_AN = "Starting SD card print"
+_DRUCK_AUS = re.compile(r"^Exiting SD card print \(position (\d+)\)", re.M)
 
 
 def _ist_luefter(n: str) -> bool:
@@ -39,9 +44,23 @@ def objekte(get) -> list[str]:
     return [n for n in namen if isinstance(n, str) and (n.startswith(_HEIZ) or n.startswith(_SENSOR) or n.startswith(_FEUCHTE) or _ist_luefter(n))][:MAX_OBJEKTE]
 
 
+def abbruch_grund(log: str, konsole: list[dict]) -> str | None:
+    """Klippers Meldung, an der ein abgebrochener Druck scheiterte; leer: Jemand hat ihn abgebrochen; None: So weit ist das Log noch nicht.
+
+    Mit on_error_gcode: CANCEL_PRINT (so richten es Mainsail und Fluidd ein) nennt print_stats einen gescheiterten Druck nur „cancelled“, ohne
+    Meldung. Das Log unterscheidet beides (virtual_sdcard.py): Bricht der Druck sich selbst ab, steht dort Position 0, sonst die Stelle in der
+    Datei. Welche Zeile davor der Fehler war, sagt die Konsole von Moonraker: Klipper schreibt „!!“ davor. log = das Ende von klippy.log."""
+    druck = log[log.rfind(_DRUCK_AN) + 1:]
+    m = _DRUCK_AUS.search(druck)
+    if not m:
+        return None
+    zeilen = (str(z.get("message") or "") for z in reversed(konsole if m.group(1) == "0" else []))
+    return next((z[3:].strip() for z in zeilen if z.startswith("!! ") and z[3:].strip() in druck[:m.start()]), "")[:MAX_MELDUNG]
+
+
 def lesen(get, namen: list[str]) -> dict:
     out: dict = {}
-    abfrage = {"print_stats": "state,filename,print_duration,total_duration,filament_used",
+    abfrage = {"print_stats": "state,message,filename,print_duration,total_duration,filament_used",
                "virtual_sdcard": "progress", "display_status": "progress", "toolhead": "extruder"}
     for n in namen:
         abfrage[n] = "temperature,target,power" if n.startswith(_HEIZ) else "humidity" if n.startswith(_FEUCHTE) else \
@@ -55,6 +74,8 @@ def lesen(get, namen: list[str]) -> dict:
                         "dauer_s": _zahl(p.get("print_duration"), 0), "gesamt_s": _zahl(p.get("total_duration"), 0),
                         "fortschritt": _zahl(fortschritt, 3), "filament_mm": _zahl(p.get("filament_used"), 0),
                         "werkzeug": str(s.get("toolhead", {}).get("extruder") or "")[:30]}
+        if p.get("state") == "error" and p.get("message"):
+            out["druck"]["meldung"] = str(p["message"])[:MAX_MELDUNG]
         out["heizungen"] = [{"name": n[:60], "ist": _zahl(s[n].get("temperature")), "soll": _zahl(s[n].get("target")),
                              "leistung": _zahl(s[n].get("power"), 2)} for n in namen if n.startswith(_HEIZ) and n in s]
         out["sensoren"] = [{"name": n[:60], "ist": _zahl(s[n].get("temperature"))} for n in namen if n.startswith(_SENSOR) and n in s]

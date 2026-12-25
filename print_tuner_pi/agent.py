@@ -53,6 +53,7 @@ LIVE_S = 2         # ab 1.14.0: Live-Log – so oft neue Zeilen holen, solange d
 LIVE_PRUEFEN_S = 20   # ohne neue Zeilen spätestens so oft fragen, ob die Ansicht noch offen ist
 LIVE_ANFANG = 16 * 1024   # beim Start des Live-Logs so viel vom Ende mitschicken (Zusammenhang)
 LIVE_MAX = 256 * 1024     # je Sendung höchstens so viel (sonst das Neueste)
+ENDE_BYTES = 512 * 1024   # ab 1.31.0: so viel vom Ende des Logs zeigt, warum ein Druck abbrach (Endablauf mit Fahrten, je Sekunde eine Zeile)
 NEU_S = 10         # ab 1.24.0: erste Pause, wenn Print Tuner gerade nicht antwortet (danach verdoppelt, höchstens 5 Minuten)
 ENDGUELTIG = (400, 404, 405, 409, 413, 415, 422)   # Antworten, bei denen dieselben Daten auch später nicht angenommen werden
 DRUCKT = ("printing", "paused")
@@ -150,6 +151,7 @@ class Agent:
         self._log_pos: int | None = None    # Live-Log: bis hierher gesendet
         self._aktuell: str | None = None    # Plugin-Version, die Print Tuner mitbringt (für automatische Updates)
         self._mesh_offen: dict | None = None   # Mesh des letzten Drucks, das Print Tuner noch nicht hat
+        self._abgebrochen: tuple = ((), "")    # ab 1.31.0: (Druck, Klippers Meldung) des letzten abgebrochenen Drucks
 
     # ---------- Moonraker ----------
 
@@ -231,6 +233,26 @@ class Agent:
             except HttpFehler as e:
                 fehler = e
         raise fehler or RuntimeError("klippy.log nicht gefunden")
+
+    def abbruch_grund(self, druck: dict) -> str:
+        """Ab 1.31.0: woran ein abgebrochener Druck scheiterte (live.abbruch_grund), leer, wenn ihn jemand abbrach. Je Druck einmal nachgesehen."""
+        kennung = (druck["datei"], druck["gesamt_s"])
+        for versuch in range(2 if self._abgebrochen[0] != kennung else 0):
+            if versuch:
+                time.sleep(1)        # der Rest von CANCEL_PRINT läuft noch, erst danach schreibt Klipper die Zeile
+            text = live.abbruch_grund(self.log_ende(), self.mr_get("/server/gcode_store?count=200")["result"]["gcode_store"])
+            if text is not None:
+                self._abgebrochen = (kennung, text)
+                break
+        return self._abgebrochen[1] if self._abgebrochen[0] == kennung else ""
+
+    def log_ende(self) -> str:
+        for p in LOG_PFADE:
+            try:
+                return bereich(self.mr + p, -ENDE_BYTES)[0].decode("utf-8", "replace")
+            except HttpFehler:
+                continue
+        return ""
 
     def update_pruefen(self) -> bool:
         """Automatisches Update (ab 1.14.0), nur mit Freigabe auf dem Pi (aktualisieren an): Print Tuner bringt eine
@@ -466,6 +488,12 @@ class Agent:
         except Exception as e:  # noqa: BLE001
             self._live_namen = []
             log.debug("Live-Stand nicht lesbar: %s", e)
+        if (druck := daten.get("live", {}).get("druck") or {}).get("status") == "cancelled":
+            try:
+                if text := self.abbruch_grund(druck):
+                    druck["meldung"] = text
+            except Exception as e:  # noqa: BLE001 – ohne Log oder Konsole bleibt es bei „abgebrochen“
+                log.debug("Grund des Abbruchs nicht lesbar: %s", e)
         try:
             p = platinen.lesen(self.mr_get, self.mr_post)
             p["umgebung"] = umgebung.lesen(self.mr_get)
