@@ -131,7 +131,11 @@ def _led(ziel: str, einst: dict, get) -> Plan:
 def _motor(ziel: str, einst: dict, get) -> Plan:
     if not _MOTOR.match(ziel) or ziel not in einst:
         raise _fehlt(ziel or "stepper_…")
-    return Plan((Schritt("bewegen", f"STEPPER_BUZZ STEPPER={ziel}\nM400", 90),))
+    # Treiben zwei Motoren dieselbe Achse an (stepper_x und stepper_x1), hielte der andere dagegen. Er wird vorher stromlos, die nächste Fahrt schaltet
+    # ihn wieder ein. Bei Z nicht: Dort trägt jeder Motor seine Ecke
+    achse = re.match(r"stepper_[xy](?=\d*$)", ziel)
+    andere = sorted(a for a in einst if achse and a != ziel and re.fullmatch(achse[0] + r"\d*", a))
+    return Plan((Schritt("bewegen", "".join(f"SET_STEPPER_ENABLE STEPPER={a} ENABLE=0\n" for a in andere) + f"STEPPER_BUZZ STEPPER={ziel}\nM400", 90),))
 
 
 def _luefter(ziel: str, einst: dict, get) -> Plan:

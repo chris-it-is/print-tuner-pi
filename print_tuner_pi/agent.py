@@ -6,6 +6,7 @@ gestartet und getestet wird nur, was jemand in Print Tuner bestätigt und auf de
 - jede Minute Stand und Versionen melden; fordert Print Tuner die Config an, wird sie gesendet
 - Input-Shaper-Messungen (SHAPER_CALIBRATE, TEST_RESONANCES): Klippers Konsolenzeilen (notify_gcode_response) und die
   CSV aus /tmp an Print Tuner (shaper.py)
+- ab 1.35.0: Bilder und Konsolenzeilen von Shake&Tune, auch wenn der Test aus Mainsail kam (shaketune.py)
 - Spoolman über Moonrakers [spoolman] (spoolman.py): Spulen, aktive Spule, Spule je Print Head – bei Änderung, sonst alle
   10 Minuten
 - klippy.log (komprimiert, das Ende, mit dem Log vom Vortag) auf Anforderung und nach jedem Shutdown von Klipper
@@ -39,7 +40,7 @@ from pathlib import Path
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, selbst_update, shaper, sicherung, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, selbst_update, shaketune, shaper, sicherung, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -148,6 +149,7 @@ class Agent:
         self._shaper = shaper.Sammler()
         self._messungen: list[dict] = []   # fertige Input-Shaper-Messungen, die noch zu senden sind
         self._messung = asyncio.Event()
+        self._shaketune = asyncio.Event()   # ab 1.35.0: Shake&Tune hat ein neues Bild, oder nachsehen, welche schon daliegen
         self._jetzt = asyncio.Event()       # ab 1.14.0: Lebenszeichen sofort (Ereignis oder Print Tuner will etwas)
         self._live_an = asyncio.Event()     # Log-Ansicht in Print Tuner offen
         self._log_pos: int | None = None    # Live-Log: bis hierher gesendet
@@ -521,6 +523,13 @@ class Agent:
                      "" if m.get("csv_gz") else ", ohne CSV")
         return n
 
+    def shaketune_senden(self) -> int:
+        """Ab 1.35.0: Bilder von Shake&Tune, die Print Tuner noch nicht hat, mit den Zahlen von der Konsole."""
+        n = shaketune.senden(self.mr_get, self.pt)
+        if n:
+            log.info("Shake&Tune: %d Bild%s gesendet", n, "" if n == 1 else "er")
+        return n
+
     def stand_melden(self) -> dict:
         daten: dict = {"info": self.info()}
         try:  # Live-Stand für die Übersicht; Objektliste nur neu holen, wenn sie fehlt (z. B. nach Klipper-Neustart leer)
@@ -580,6 +589,7 @@ class Agent:
             await self._druckstatus_abonnieren(ws)
             log.info("Bei Moonraker als Agent angemeldet")
             self._update.weg_neu()
+            self._shaketune.set()     # was gemessen wurde, während das Plugin aus war (nach dem ersten Update auf 1.35.0: alles, was daliegt)
             async for nachricht in ws:
                 try:
                     m = json.loads(nachricht)
@@ -589,6 +599,8 @@ class Agent:
                     item = (m.get("params") or [{}])[0].get("item", {})
                     if item.get("root") == "config":
                         self._aenderung.set()
+                        if shaketune.ist_bild(item.get("path")):
+                            self._shaketune.set()
                 elif m.get("method") == "notify_klippy_ready":
                     self._klippy_bereit = time.monotonic()
                     self._aenderung.set()  # nach Neustart von Klipper (z. B. SAVE_CONFIG) neu einlesen
@@ -605,6 +617,8 @@ class Agent:
                 elif m.get("method") == "notify_gcode_response":
                     if self._test:   # ab 1.32.0: was Klipper zu dem Test sagt, den Print Tuner gestartet hat
                         self._test.zeilen(m.get("params"))
+                    if shaketune.fertig(m.get("params")):   # ab 1.35.0: gilt auch, wenn der Ordner der Ergebnisse ein Link ist
+                        self._shaketune.set()
                     fertig = self._shaper.zeilen(m.get("params"))
                     if fertig:
                         self._messungen = (self._messungen + fertig)[-shaper.MAX_WARTEND:]
@@ -715,6 +729,13 @@ class Agent:
                 except OSError as e:
                     log.warning("Input-Shaper-Messung nicht gesendet (%s) – neuer Versuch in einer Minute", e)
 
+    async def _shaketune_schauen(self):
+        while True:
+            await self._shaketune.wait()
+            await asyncio.sleep(RUHE_S)       # erst kommt das Bild, dann die letzte Zeile der Konsole
+            self._shaketune.clear()
+            await self._nachsenden("Ergebnis von Shake&Tune", self.shaketune_senden)
+
     async def _melden(self):
         pause = NEU_S
         while True:
@@ -817,7 +838,7 @@ class Agent:
         """Die Schleifen zusammen; endet eine mit Fehler, werden die anderen beendet (keine doppelten Verbindungen)."""
         tasks = [asyncio.ensure_future(c) for c in (self._moonraker(), self._aenderungen(), self._melden(), self._abbrueche(),
                                                          self._shaper_senden(), self._drucke(), self._warten(), self._live_log(),
-                                                         self._mesh_schauen())]
+                                                         self._mesh_schauen(), self._shaketune_schauen())]
         try:
             fertig, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for t in fertig:
