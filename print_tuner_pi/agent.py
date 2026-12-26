@@ -40,7 +40,7 @@ from pathlib import Path
 
 import websockets
 
-from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, moonraker_eintrag, platinen, schreiben, schwingung, selbst_update, shaketune, shaper, sicherung, spoolman, umgebung, zugang
+from . import VERSION, aktualisieren, dateien, druckertest, gcode, historie, kamera, klipper_neustart, live, mesh, messwerte, moonraker_eintrag, platinen, schreiben, schwingung, selbst_update, shaketune, shaper, sicherung, spoolman, umgebung, zugang
 from .http import MAX_ANFRAGE, HttpFehler, anfrage
 
 log = logging.getLogger("print-tuner-pi")
@@ -147,6 +147,7 @@ class Agent:
         self._historie_bekannt: list = []        # Kennungen der letzten geschickten Aufträge
         self._spoolman: tuple[str, float] = ("", 0.0)  # (Kennung, Zeitpunkt) des zuletzt gesendeten Spoolman-Stands
         self._shaper = shaper.Sammler()
+        self._messwerte = messwerte.Messwerte()
         self._messungen: list[dict] = []   # fertige Input-Shaper-Messungen, die noch zu senden sind
         self._messung = asyncio.Event()
         self._shaketune = asyncio.Event()   # ab 1.35.0: Shake&Tune hat ein neues Bild, oder nachsehen, welche schon daliegen
@@ -563,6 +564,11 @@ class Agent:
                     daten["spoolman"] = sp
         except Exception as e:  # noqa: BLE001
             log.debug("Spoolman nicht lesbar: %s", e)
+        try:
+            if (g := self._messwerte.lesen(self.mr_get)) is not None:   # ab 1.37.0: gemessen, aber noch nicht gespeichert (SAVE_CONFIG)
+                daten["gemessen"] = g
+        except Exception as e:  # noqa: BLE001 – Klipper gerade nicht bereit
+            log.debug("Offene Messwerte nicht lesbar: %s", e)
         if self._historie_seit is not None:   # Print Tuner will Aufträge ab diesem Start (Antwort aufs letzte Lebenszeichen)
             try:
                 daten["historie"] = historie.lesen(self.mr_get, self._historie_seit, self._historie_bekannt)
@@ -620,6 +626,8 @@ class Agent:
                         self._test.zeilen(m.get("params"))
                     if shaketune.fertig(m.get("params")):   # ab 1.35.0: gilt auch, wenn der Ordner der Ergebnisse ein Link ist
                         self._shaketune.set()
+                    if messwerte.angekuendigt(m.get("params")):   # ab 1.37.0: PID, Z-Offset … sofort melden
+                        self._jetzt.set()
                     fertig = self._shaper.zeilen(m.get("params"))
                     if fertig:
                         self._messungen = (self._messungen + fertig)[-shaper.MAX_WARTEND:]

@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.37.0",
+    "app": "0.9.44",
+    "titel": "Messwerte, die noch nicht gespeichert sind",
+    "items": [
+      "Meldet Print Tuner, was Klipper gemessen, aber noch nicht gespeichert hat: PID, Z-Offset und die Verdrehung der Achse. So geht nichts verloren, wenn Klipper neu startet, bevor du speicherst",
+      "Schickt zu PID-Werten die Temperatur mit, bei der gemessen wurde",
+      "Liest dafür nur, was Klipper selbst über Moonraker anzeigt, und schreibt nichts"
+    ]
+  },
+  {
     "version": "1.36.0",
     "app": "0.9.42",
     "titel": "Eine Frequenz anregen",
