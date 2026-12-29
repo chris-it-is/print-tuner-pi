@@ -145,6 +145,7 @@ class Agent:
         self._live_seit = 0.0
         self._historie_seit: float | None = None  # ab wann Print Tuner Druckaufträge haben will (aus /stand)
         self._historie_bekannt: list = []        # Kennungen der letzten geschickten Aufträge
+        self._prozesse: dict = {}                # ab 1.38.0: (Auftrag, Start) → Prozess-Preset laut Druckdatei
         self._spoolman: tuple[str, float] = ("", 0.0)  # (Kennung, Zeitpunkt) des zuletzt gesendeten Spoolman-Stands
         self._shaper = shaper.Sammler()
         self._messwerte = messwerte.Messwerte()
@@ -179,6 +180,9 @@ class Agent:
 
     def mr_get(self, pfad: str, roh: bool = False):
         return self._mr(self.mr + pfad, timeout=15, roh=roh)
+
+    def mr_ende(self, pfad: str, anzahl: int) -> bytes:
+        return self._mr(self.mr + pfad, timeout=15, roh=True, ende=anzahl)
 
     def mr_post(self, pfad: str, daten: dict, timeout: float = 15):
         return self._mr(self.mr + pfad, daten, timeout=timeout)
@@ -571,7 +575,7 @@ class Agent:
             log.debug("Offene Messwerte nicht lesbar: %s", e)
         if self._historie_seit is not None:   # Print Tuner will Aufträge ab diesem Start (Antwort aufs letzte Lebenszeichen)
             try:
-                daten["historie"] = historie.lesen(self.mr_get, self._historie_seit, self._historie_bekannt)
+                daten["historie"] = historie.lesen(self.mr_get, self._historie_seit, self._historie_bekannt, self.mr_ende, self._prozesse)
             except Exception as e:  # noqa: BLE001 – ohne [history] in Moonraker: nichts schicken
                 log.debug("Druckhistorie nicht lesbar: %s", e)
         r = self.pt("/stand", daten)

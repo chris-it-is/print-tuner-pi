@@ -23,8 +23,9 @@ class HttpFehler(Exception):
 
 
 def anfrage(url: str, daten: dict | None = None, token: str | None = None, timeout: float = 30, roh: bool = False,
-            grenze: int = MAX_ANFRAGE, methode: str | None = None):
-    """GET, mit daten POST; methode für alles andere (DELETE bei Moonraker, ab 1.33.0)."""
+            grenze: int = MAX_ANFRAGE, methode: str | None = None, ende: int | None = None):
+    """GET, mit daten POST; methode für alles andere (DELETE bei Moonraker, ab 1.33.0). ende (ab 1.38.0): nur so viele Bytes vom Ende der Datei. Kennt
+    der Server das nicht, kommen ebenso viele vom Anfang, nie die ganze Datei."""
     kopf = {"User-Agent": "print-tuner-pi"}
     body = None
     if daten is not None:
@@ -34,10 +35,12 @@ def anfrage(url: str, daten: dict | None = None, token: str | None = None, timeo
         kopf["Content-Type"] = "application/json"
     if token:
         kopf["Authorization"] = f"Bearer {token}"
+    if ende:
+        kopf["Range"] = f"bytes=-{ende}"
     req = urllib.request.Request(url, data=body, headers=kopf, method=methode or ("POST" if body is not None else "GET"))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            inhalt = r.read()
+            inhalt = r.read(ende)
     except urllib.error.HTTPError as e:
         fremd = False
         try:   # Print Tuner nennt den Grund unter „detail“, Moonraker unter „error.message“ (ab 1.32.0)

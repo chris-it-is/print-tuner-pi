@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.38.0",
+    "app": "0.9.48",
+    "titel": "Mit welchem Prozess du druckst",
+    "items": [
+      "Schickt zu jedem neuen Druck den Namen des Prozess-Presets mit. OrcaSlicer schreibt ihn ans Ende der Druckdatei, Moonraker kennt ihn nicht",
+      "Liest dafür nur die letzten 64 kB der Datei über Moonraker, und nur, solange es noch dieselbe Datei ist wie beim Druck. Geändert wird nichts"
+    ]
+  },
+  {
     "version": "1.37.0",
     "app": "0.9.44",
     "titel": "Messwerte, die noch nicht gespeichert sind",
